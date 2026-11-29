@@ -61,6 +61,11 @@ class Cache(Task):
         return self._synced.wait()
 
     @property
+    def is_synced(self):
+        """Whether the initial sync completed (all informers listed)."""
+        return self._synced.is_set()
+
+    @property
     def resources(self):
         return self._resources
 

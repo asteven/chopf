@@ -5,6 +5,8 @@ client facade, watch events through the informer, and reconcile outcomes
 through the controller — with the no-op default keeping everything quiet.
 """
 
+import contextlib
+
 import anyio
 import pytest
 from lightkube.models.meta_v1 import ObjectMeta
@@ -38,6 +40,20 @@ class DummyCache:
     def __init__(self):
         self.resources = set()
         self.namespaces = set()
+
+    def get_informers_by(self, resource):
+        return []
+
+
+@contextlib.asynccontextmanager
+async def running(controller):
+    """Run the controller for real: queue, event sources, reconcilers."""
+    async with anyio.create_task_group() as tg:
+        await tg.start(controller)
+        try:
+            yield controller
+        finally:
+            tg.cancel_scope.cancel()
 
 
 class DummyAPI:
@@ -86,38 +102,14 @@ async def test_watch_events_are_observed():
 @pytest.mark.anyio
 async def test_reconcile_outcomes_are_observed():
     observer = RecordingObserver()
-
-    class DummyCacheForController:
-        synced = None
-
-        def get_informers_by(self, resource):
-            return []
-
     controller = Controller(
         async_client=object(),
         sync_client=object(),
-        cache=DummyCacheForController(),
+        cache=DummyCache(),
         resource=Pod,
         wait_for_cache=False,
         observer=observer,
     )
-
-    tx, rx = anyio.create_memory_object_stream(10)
-
-    class Queue:
-        async def get(self, worker_num=None):
-            return await rx.receive()
-
-        async def forget(self, item):
-            pass
-
-        async def add_after(self, item, delay):
-            pass
-
-        async def done(self, item):
-            pass
-
-    controller.queue = Queue()
 
     async def failing_reconcile(client, request):
         raise TemporaryError('boom', delay=0)
@@ -125,13 +117,11 @@ async def test_reconcile_outcomes_are_observed():
     controller.reconcile = failing_reconcile
     request = Request(Pod, 'foo', namespace='ns')
 
-    async with anyio.create_task_group() as tg:
-        tg.start_soon(controller._reconciler, 0)
-        await tx.send(request)
+    async with running(controller):
+        await controller.queue.add(request)
         with anyio.fail_after(1):
             while not observer.reconciles:
                 await anyio.sleep(0.01)
-        tg.cancel_scope.cancel()
 
     gvk, seen_request, outcome = observer.reconciles[0]
     assert gvk == 'v1/Pod'

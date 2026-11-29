@@ -1,42 +1,35 @@
-import importlib
+"""Tests for Manager runtime setup and membership.
+
+Seams under test:
+- Runtime setup: _setup_runtime() creates the real components — the
+  lightkube client (loaded from the fake KUBECONFIG in tests/conftest.py,
+  never connected) and the real Cache — and the cache adopts the
+  import-time store registry.
+- Membership: add/remove namespace/resource re-plans the informer set
+  through the real Cache and the real plan_informers. Informers are
+  created but never started, so no API server is involved. Observed via
+  cache.get_informers_by(), never through mocked internals.
+"""
 
 import pytest
-from lightkube.resources.core_v1 import Pod
+from lightkube import AsyncClient as LightkubeAsyncClient
+from lightkube.resources.core_v1 import ConfigMap, Pod
 
-manager_mod = importlib.import_module('chopf.manager.manager')
-
-
-class DummyCache:
-    def __init__(self, api_client, stores=None):
-        self.api_client = api_client
-        self._all_namespaces = False
-        self.namespaces = set()
-        self.resources = set()
-        self._stores = stores if stores is not None else {}
-
-    def get_store(self, resource):
-        return self._stores.setdefault(resource, object())
-
-    def reconcile_informers(self):
-        pass
-
-
-class DummyClient:
-    namespace = 'default'
-
-    def __init__(self, *args, **kwargs):
-        pass
-
-
-@pytest.fixture(autouse=True)
-def patch_manager_dependencies(monkeypatch):
-    monkeypatch.setattr(manager_mod, 'LightkubeAsyncClient', DummyClient)
-    monkeypatch.setattr(manager_mod, 'Cache', DummyCache)
+from chopf.cache import Cache, Indexer
+from chopf.manager.manager import Manager
+from chopf.membership import ALL_NAMESPACES
 
 
 @pytest.fixture
 def manager():
-    return manager_mod.Manager()
+    return Manager()
+
+
+def informer_set(manager):
+    return {
+        (informer.resource, informer.namespace)
+        for informer in manager.cache.get_informers_by()
+    }
 
 
 def test_runtime_components_are_not_created_at_instantiation(manager):
@@ -51,132 +44,102 @@ def test_runtime_components_are_not_created_at_instantiation(manager):
     assert manager.manager_namespace is None
 
 
-def test_setup_runtime_creates_components(manager):
+def test_setup_runtime_creates_real_components(manager):
+    # Registered at import time, before the cache exists.
+    store = manager.get_store(Pod)
+
     manager._setup_runtime()
 
-    assert isinstance(manager.async_api_client, DummyClient)
-    assert isinstance(manager.cache, DummyCache)
+    assert isinstance(manager.async_api_client, LightkubeAsyncClient)
+    assert isinstance(manager.cache, Cache)
     assert manager.cache.api_client is manager.async_api_client
-    assert manager.async_client.api_client is manager.async_api_client
-    assert manager.sync_client._async_client is manager.async_client
-    # The cache adopts the manager's import-time store registry.
-    assert manager.cache._stores is manager._stores
+    # The manager namespace comes from the kubeconfig context.
     assert manager.manager_namespace == 'default'
+    # The cache adopted the import-time store registry.
+    assert manager.cache.get_store(Pod) is store
 
 
-def test_register_resource_calls_rbac(monkeypatch, manager):
-    calls = []
+@pytest.mark.anyio
+async def test_namespaces_added_while_inactive_become_informers_at_startup(manager):
+    manager._setup_runtime()
+    await manager.add_resource(resource=Pod)
 
-    def fake_rbac(resource, verbs):
-        calls.append((resource, verbs))
+    # Not running yet: membership is only recorded, nothing is planned.
+    await manager.add_namespace('ns-1')
+    await manager.add_namespace('ns-2')
+    assert informer_set(manager) == set()
 
-    monkeypatch.setattr(manager_mod, 'resource_rbac', fake_rbac)
+    # The startup sync plans informers for the recorded membership.
+    await manager.sync_membership(startup=True)
+    assert informer_set(manager) == {(Pod, 'ns-1'), (Pod, 'ns-2')}
 
+
+@pytest.mark.anyio
+async def test_add_remove_namespace_replans_informers_on_active_manager(manager):
+    manager._setup_runtime()
+    manager.is_active = True
+    await manager.add_resource(resource=Pod)
+
+    await manager.add_namespace('ns-1')
+    assert informer_set(manager) == {(Pod, 'ns-1')}
+
+    await manager.add_namespace('ns-2')
+    assert informer_set(manager) == {(Pod, 'ns-1'), (Pod, 'ns-2')}
+
+    await manager.remove_namespace('ns-1')
+    assert informer_set(manager) == {(Pod, 'ns-2')}
+
+
+@pytest.mark.anyio
+async def test_remove_resource_stops_only_its_own_informers(manager):
+    manager._setup_runtime()
+    manager.is_active = True
+    await manager.add_resource(resource=Pod)
+    await manager.add_resource(resource=ConfigMap)
+    await manager.add_namespace('ns-1')
+
+    assert informer_set(manager) == {(Pod, 'ns-1'), (ConfigMap, 'ns-1')}
+
+    await manager.remove_resource(resource=Pod)
+    assert informer_set(manager) == {(ConfigMap, 'ns-1')}
+
+
+@pytest.mark.anyio
+async def test_all_namespaces_collapses_to_a_single_star_informer(manager):
+    manager._setup_runtime()
+    manager.all_namespaces = True
+    manager.is_active = True
+    await manager.add_resource(resource=Pod)
+
+    # get_informers_by(resource=...) normalizes to the star informer.
+    informers = manager.cache.get_informers_by(resource=Pod)
+    assert [(i.resource, i.namespace) for i in informers] == [(Pod, ALL_NAMESPACES)]
+
+
+def test_register_resource_makes_resource_known(manager):
     manager.register_resource(Pod)
 
     assert Pod in manager.resources
-    assert calls == [(Pod, 'get;list;watch')]
 
 
-def test_store_returns_cache_store(monkeypatch, manager):
-    monkeypatch.setattr(manager_mod, 'resource_rbac', lambda *args, **kwargs: None)
-
+def test_store_returns_live_indexer_adopted_by_the_cache(manager):
     store = manager.store(Pod)
+    assert isinstance(store, Indexer)
 
-    # Works at import time, no cache needed.
-    assert store is manager.get_store(Pod)
-    assert Pod in manager.resources
+    manager._setup_runtime()
+
+    assert manager.cache.get_store(Pod) is store
 
 
-def test_controller_builder_cached(monkeypatch, manager):
-    monkeypatch.setattr(manager_mod, 'resource_rbac', lambda *args, **kwargs: None)
-
+def test_controller_builder_cached(manager):
     builder_a = manager.controller(Pod)
     builder_b = manager.controller(Pod)
 
     assert builder_a is builder_b
 
 
-def test_informer_builder_cached(monkeypatch, manager):
-    monkeypatch.setattr(manager_mod, 'resource_rbac', lambda *args, **kwargs: None)
-
+def test_informer_builder_cached(manager):
     builder_a = manager.informer(Pod)
     builder_b = manager.informer(Pod)
 
     assert builder_a is builder_b
-
-
-def test_configure_cache_updates_cache(monkeypatch, manager):
-    monkeypatch.setattr(manager_mod, 'resource_rbac', lambda *args, **kwargs: None)
-    manager._setup_runtime()
-    manager._active_namespaces = {'ns1'}
-    manager._active_resources = {Pod}
-    manager.all_namespaces = False
-
-    manager.configure_cache()
-
-    assert manager.cache._all_namespaces is False
-    assert manager.cache.namespaces == {'ns1'}
-    assert manager.cache.resources == {Pod}
-
-
-@pytest.mark.anyio
-async def test_add_namespace_triggers_reconcile(monkeypatch, manager):
-    calls = []
-
-    async def fake_sync_membership(startup=False):
-        calls.append(startup)
-
-    manager.sync_membership = fake_sync_membership
-
-    await manager.add_namespace('default')
-
-    assert 'default' in manager._active_namespaces
-    assert calls == [False]
-
-
-@pytest.mark.anyio
-async def test_remove_namespace_triggers_reconcile(monkeypatch, manager):
-    manager._active_namespaces = {'default'}
-    calls = []
-
-    async def fake_sync_membership(startup=False):
-        calls.append(startup)
-
-    manager.sync_membership = fake_sync_membership
-
-    await manager.remove_namespace('default')
-
-    assert 'default' not in manager._active_namespaces
-    assert calls == [False]
-
-
-@pytest.mark.anyio
-async def test_add_resource_triggers_reconcile(monkeypatch, manager):
-    calls = []
-
-    async def fake_sync_membership(startup=False):
-        calls.append(startup)
-
-    manager.sync_membership = fake_sync_membership
-
-    await manager.add_resource(resource=Pod)
-
-    assert Pod in manager._active_resources
-    assert calls == [False]
-
-
-@pytest.mark.anyio
-async def test_remove_resource_triggers_reconcile(monkeypatch, manager):
-    manager._active_resources = {Pod}
-    calls = []
-
-    async def fake_sync_membership(startup=False):
-        calls.append(startup)
-
-    manager.sync_membership = fake_sync_membership
-
-    await manager.remove_resource(resource=Pod)
-
-    assert Pod not in manager._active_resources
-    assert calls == [False]

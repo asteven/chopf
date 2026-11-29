@@ -241,13 +241,17 @@ def test_informer_spec_collects_decorated_handlers(manager):
     assert spec.stream_receivers == (receiver,)
 
 
-def test_store_returns_live_indexer_with_index_decorator(manager):
+def test_store_index_decorator_registers_a_working_index(manager):
     store = manager.store(Pod)
     assert isinstance(store, Indexer)
 
-    def by_ip(obj):
-        return []
+    @store.index('by-ns')
+    def by_ns(obj):
+        return [obj.metadata.namespace]
 
-    store.index('by_ip')(by_ip)
+    pod = Pod(metadata=ObjectMeta(name='foo', namespace='default'))
+    pod.apiVersion = 'v1'
+    pod.kind = 'Pod'
+    store.add(pod)
 
-    assert 'by_ip' in store._indexers
+    assert store.get_index('by-ns')['default'] == [pod]

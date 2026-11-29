@@ -106,8 +106,7 @@ async def test_cache_reconcile_without_task_group_is_not_synced():
     must not report the cache as synced (controllers would reconcile
     against an empty store)."""
     cache = Cache(DummyApiClient())
-    assert cache._task_group is None
 
     await cache.reconcile()
 
-    assert not cache._synced.is_set()
+    assert not cache.is_synced

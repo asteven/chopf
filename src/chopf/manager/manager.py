@@ -152,6 +152,14 @@ class Manager:
         resources = {identity.gvk(resource) for resource in self.resources}
         return f'<Manager {self.operator_id} namespaces: {namespaces} resources: {resources}>'
 
+    @property
+    def controllers(self):
+        """The materialized payload controllers, keyed by resource.
+
+        Registered by _materialize_controller, started and stopped by
+        sync_membership as membership changes."""
+        return self._controllers
+
     def run(self, all_namespaces=False, namespaces=None, debug=False):
         self.debug = debug
         anyio.run(

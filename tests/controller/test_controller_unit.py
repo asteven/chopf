@@ -1,3 +1,15 @@
+"""Tests for the controller's reconcile loop.
+
+Seam under test: a really running Controller — real Workqueue, real
+reconciler tasks, no API server. The reconcile function's outcome
+(success, drop, retry with delay, retry with backoff) is observed
+through the reconcile call record and public request state
+(request.retries), never through stubbed queue internals.
+"""
+
+import contextlib
+import itertools
+import time
 from collections import defaultdict
 
 import anyio
@@ -41,52 +53,6 @@ class DummyCache:
         raise NotImplementedError
 
 
-class StubQueue:
-    def __init__(self, num_requeues_value=0):
-        self._tx, self._rx = anyio.create_memory_object_stream(10)
-        self.num_requeues_value = num_requeues_value
-        self.add_calls = []
-        self.add_after_calls = []
-        self.rate_limited_calls = []
-        self.forget_calls = []
-        self.done_calls = []
-        self._done_event = anyio.Event()
-
-    async def push(self, request):
-        await self._tx.send(request)
-
-    async def get(self, worker_num=None):
-        return await self._rx.receive()
-
-    async def add(self, item):
-        self.add_calls.append(item)
-
-    async def add_after(self, item, delay):
-        self.add_after_calls.append((item, delay))
-
-    async def add_rate_limited(self, item):
-        self.rate_limited_calls.append(item)
-
-    async def forget(self, item):
-        self.forget_calls.append(item)
-
-    async def num_requeues(self, item):
-        return self.num_requeues_value
-
-    async def done(self, item):
-        self.done_calls.append(item)
-        self._done_event.set()
-
-    async def wait_done(self, timeout=1):
-        with anyio.fail_after(timeout):
-            await self._done_event.wait()
-        self._done_event = anyio.Event()
-
-    async def shutdown(self):
-        self._rx.close()
-        await self._tx.aclose()
-
-
 @pytest.fixture(autouse=True)
 def ensure_pod_defaults():
     Pod.apiVersion = 'v1'
@@ -111,6 +77,25 @@ async def base_controller():
     return controller
 
 
+@contextlib.asynccontextmanager
+async def running(controller):
+    """Run the controller for real: queue, event sources, reconcilers."""
+    async with anyio.create_task_group() as tg:
+        await tg.start(controller)
+        try:
+            yield controller
+        finally:
+            tg.cancel_scope.cancel()
+
+
+def make_request():
+    return Request(Pod, 'foo', namespace='ns')
+
+
+def intervals(calls):
+    return [b - a for a, b in itertools.pairwise(calls)]
+
+
 @pytest.mark.anyio
 async def test_controller_adds_default_watch(base_controller):
     assert base_controller.event_sources
@@ -118,146 +103,187 @@ async def test_controller_adds_default_watch(base_controller):
 
 
 @pytest.mark.anyio
-async def test_reconciler_success_flow(base_controller):
-    queue = StubQueue()
-    base_controller.queue = queue
-
+async def test_successful_reconcile_drains_the_queue(base_controller):
     processed = []
 
     async def reconcile(client, request):
         processed.append(request)
 
     base_controller.reconcile = reconcile
+    request = make_request()
 
-    request = Request(Pod, 'foo', namespace='ns')
+    async with running(base_controller) as controller:
+        await controller.queue.add(request)
+        # wait_idle only returns once done() was called for the request.
+        with anyio.fail_after(1):
+            await controller.wait_idle()
 
-    async with anyio.create_task_group() as tg:
-        tg.start_soon(base_controller._reconciler, 0)
-        await queue.push(request)
-        await queue.wait_done()
-        assert processed == [request]
-        assert queue.forget_calls == [request]
-        assert queue.done_calls == [request]
-        tg.cancel_scope.cancel()
+    assert processed == [request]
 
 
 @pytest.mark.anyio
-async def test_reconciler_object_not_found_forgets(base_controller):
-    queue = StubQueue()
-    base_controller.queue = queue
+async def test_object_not_found_is_not_retried(base_controller):
+    calls = []
 
     async def reconcile(client, request):
+        calls.append(request)
         obj = Pod(metadata=ObjectMeta(name=request.name, namespace=request.namespace))
         raise ObjectNotFound(obj)
 
     base_controller.reconcile = reconcile
-    request = Request(Pod, 'foo', namespace='ns')
 
-    async with anyio.create_task_group() as tg:
-        tg.start_soon(base_controller._reconciler, 0)
-        await queue.push(request)
-        await queue.wait_done()
-        assert queue.forget_calls == [request]
-        assert queue.add_after_calls == []
-        tg.cancel_scope.cancel()
+    async with running(base_controller) as controller:
+        await controller.queue.add(make_request())
+        with anyio.fail_after(1):
+            await controller.wait_idle()
+        # Grace window: a requeue (immediate, delayed or rate-limited)
+        # would trigger another call well within this time.
+        await anyio.sleep(0.2)
+
+    assert len(calls) == 1
 
 
 @pytest.mark.anyio
-async def test_reconciler_permanent_error_forgets(base_controller):
-    queue = StubQueue()
-    base_controller.queue = queue
+async def test_permanent_error_is_not_retried(base_controller):
+    calls = []
 
     async def reconcile(client, request):
+        calls.append(request)
         raise PermanentError('nope')
 
     base_controller.reconcile = reconcile
-    request = Request(Pod, 'foo', namespace='ns')
 
-    async with anyio.create_task_group() as tg:
-        tg.start_soon(base_controller._reconciler, 0)
-        await queue.push(request)
-        await queue.wait_done()
-        assert queue.forget_calls == [request]
-        assert not queue.add_calls
-        tg.cancel_scope.cancel()
+    async with running(base_controller) as controller:
+        await controller.queue.add(make_request())
+        with anyio.fail_after(1):
+            await controller.wait_idle()
+        # Grace window: see test_object_not_found_is_not_retried.
+        await anyio.sleep(0.2)
+
+    assert len(calls) == 1
 
 
 @pytest.mark.anyio
-async def test_reconciler_temporary_error_requeues_after_delay(base_controller):
-    queue = StubQueue()
-    base_controller.queue = queue
+async def test_temporary_error_is_retried_after_the_given_delay(base_controller):
+    calls = []
+    retried = anyio.Event()
 
     async def reconcile(client, request):
-        raise TemporaryError('later', delay=5)
+        calls.append(time.monotonic())
+        if len(calls) == 1:
+            raise TemporaryError('later', delay=0.2)
+        retried.set()
 
     base_controller.reconcile = reconcile
-    request = Request(Pod, 'foo', namespace='ns')
+    request = make_request()
 
-    async with anyio.create_task_group() as tg:
-        tg.start_soon(base_controller._reconciler, 0)
-        await queue.push(request)
-        await queue.wait_done()
-        assert queue.add_after_calls == [(request, 5)]
-        assert queue.forget_calls == [request]
-        tg.cancel_scope.cancel()
+    async with running(base_controller) as controller:
+        await controller.queue.add(request)
+        with anyio.fail_after(2):
+            await retried.wait()
+
+    assert len(calls) == 2
+    assert calls[1] - calls[0] >= 0.15
+    assert request.retries == 1
 
 
 @pytest.mark.anyio
-async def test_reconciler_requeue_without_delay(base_controller):
-    queue = StubQueue()
-    base_controller.queue = queue
+async def test_requeue_is_retried_immediately(base_controller):
+    calls = []
+    retried = anyio.Event()
 
     async def reconcile(client, request):
-        raise Requeue()
+        calls.append(time.monotonic())
+        if len(calls) == 1:
+            raise Requeue()
+        retried.set()
 
     base_controller.reconcile = reconcile
-    request = Request(Pod, 'foo', namespace='ns')
 
-    async with anyio.create_task_group() as tg:
-        tg.start_soon(base_controller._reconciler, 0)
-        await queue.push(request)
-        await queue.wait_done()
-        assert queue.add_calls == [request]
-        tg.cancel_scope.cancel()
+    async with running(base_controller) as controller:
+        await controller.queue.add(make_request())
+        with anyio.fail_after(1):
+            await retried.wait()
+
+    assert len(calls) == 2
 
 
 @pytest.mark.anyio
-async def test_reconciler_requeue_with_delay(base_controller):
-    queue = StubQueue()
-    base_controller.queue = queue
+async def test_requeue_with_delay_is_retried_after_the_delay(base_controller):
+    calls = []
+    retried = anyio.Event()
 
     async def reconcile(client, request):
-        raise Requeue(after=3)
+        calls.append(time.monotonic())
+        if len(calls) == 1:
+            raise Requeue(after=0.2)
+        retried.set()
 
     base_controller.reconcile = reconcile
-    request = Request(Pod, 'foo', namespace='ns')
 
-    async with anyio.create_task_group() as tg:
-        tg.start_soon(base_controller._reconciler, 0)
-        await queue.push(request)
-        await queue.wait_done()
-        assert queue.add_after_calls == [(request, 3)]
-        tg.cancel_scope.cancel()
+    async with running(base_controller) as controller:
+        await controller.queue.add(make_request())
+        with anyio.fail_after(2):
+            await retried.wait()
+
+    assert len(calls) == 2
+    assert calls[1] - calls[0] >= 0.15
 
 
 @pytest.mark.anyio
-async def test_reconciler_unexpected_error_rate_limits(base_controller):
-    queue = StubQueue(num_requeues_value=7)
-    base_controller.queue = queue
+async def test_unexpected_error_is_retried_with_growing_backoff(base_controller):
+    calls = []
 
     async def reconcile(client, request):
+        calls.append(time.monotonic())
         raise RuntimeError('boom')
 
     base_controller.reconcile = reconcile
-    request = Request(Pod, 'foo', namespace='ns')
+    request = make_request()
 
-    async with anyio.create_task_group() as tg:
-        tg.start_soon(base_controller._reconciler, 0)
-        await queue.push(request)
-        await queue.wait_done()
-        assert queue.rate_limited_calls == [request]
-        assert request.retries == 7
-        tg.cancel_scope.cancel()
+    async with running(base_controller) as controller:
+        await controller.queue.add(request)
+        with anyio.fail_after(3):
+            while request.retries < 4:
+                await anyio.sleep(0.01)
+
+    gaps = intervals(calls)
+    # Real exponential backoff (base 5ms): the retry count comes from the
+    # real rate limiter, and the intervals between calls keep growing.
+    assert request.retries >= 4
+    assert gaps[-1] >= 2 * gaps[0]
+    assert gaps[-1] >= 0.03
+
+
+@pytest.mark.anyio
+async def test_successful_reconcile_resets_the_backoff(base_controller):
+    calls = []
+
+    async def reconcile(client, request):
+        # Record the retry count as set by the previous failure handler
+        # (reading it after the controller stopped would race with the
+        # next handler run).
+        calls.append(request.retries)
+        if len(calls) == 2:
+            return  # a single success between failures
+        raise RuntimeError('boom')
+
+    base_controller.reconcile = reconcile
+    request = make_request()
+
+    async with running(base_controller) as controller:
+        await controller.queue.add(request)
+        with anyio.fail_after(3):
+            while len(calls) < 2:
+                await anyio.sleep(0.01)
+            # The queue is drained after the success; re-add manually.
+            await controller.queue.add(request)
+            while len(calls) < 4:
+                await anyio.sleep(0.01)
+
+    # The failure after the success observed a reset rate limiter:
+    # its retry count is 0 again, not a continuation of the first failure.
+    assert calls == [0, 0, 0, 0]
 
 
 @pytest.mark.anyio
