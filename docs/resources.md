@@ -12,8 +12,7 @@ from typing import Annotated
 
 from lightkube.models.core_v1 import PodTemplateSpec
 
-from chopf import crd
-from chopf.resources import ObjectMeta
+from chopf import ObjectMeta, crd
 
 
 @crd.model
@@ -48,6 +47,12 @@ class ChaosPod:
 Docstrings and `Annotated[..., 'description']` become the OpenAPI
 schema descriptions. lightkube models (like `PodTemplateSpec`) can be
 embedded directly.
+
+`chopf.ObjectMeta` is a lightkube `ObjectMeta` with usable defaults:
+`annotations`, `labels`, `finalizers` and `ownerReferences` default to
+empty maps/lists instead of `None`, so handlers never have to guard
+before mutating them. (The same normalization is applied to every
+object that passes through the runtime, whatever model class it has.)
 
 Declaring the class registers it in the process-wide custom resource
 registry — importing the module is enough, no cluster needed.

@@ -4,8 +4,7 @@ from typing import Annotated
 
 from lightkube.models.core_v1 import PodTemplateSpec
 
-from chopf import crd
-from chopf.resources import ObjectMeta
+from chopf import ObjectMeta, crd
 
 
 @crd.model
