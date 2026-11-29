@@ -44,6 +44,9 @@ class DummyCache:
     def get_informers_by(self, resource):
         return []
 
+    def attach(self, receiver):
+        pass
+
 
 @contextlib.asynccontextmanager
 async def running(controller):

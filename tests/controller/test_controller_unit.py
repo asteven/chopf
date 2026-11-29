@@ -49,6 +49,11 @@ class DummyCache:
     def get_informers_by(self, resource):
         return list(self._informers.get(resource, []))
 
+    def attach(self, receiver):
+        for informer in self.get_informers_by(resource=receiver.resource):
+            if not informer.has_stream(key=receiver):
+                informer.add_stream(receiver.stream, key=receiver)
+
     def get_store(self, resource):
         raise NotImplementedError
 

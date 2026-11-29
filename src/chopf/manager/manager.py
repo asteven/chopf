@@ -18,7 +18,7 @@ from ..client import AsyncClient, SyncClient
 from ..controller import Controller
 from ..observer import Observer
 from ..resources import custom_resource_registry, identity
-from ..tasks import Task
+from ..source import StreamReceiver
 from .builders import ControllerBuilder, InformerBuilder
 from .system import InternalRuntime
 
@@ -35,47 +35,6 @@ async def signal_handler(scope: CancelScope):
 
             scope.cancel()
             return
-
-
-class StreamReceiver(Task):
-    def __init__(self, resource, handler):
-        super().__init__()
-        self.resource = resource
-        self.handler = handler
-        self._tx = None
-        self._rx = None
-        self._streams = []
-
-    def __hash__(self):
-        return hash(
-            (
-                identity.api_version(self.resource),
-                identity.kind(self.resource),
-                self.handler,
-            )
-        )
-
-    def __repr__(self):
-        return f'<StreamReceiver {identity.gvk(self.resource)} {self.handler}>'
-
-    @property
-    def stream(self):
-        stream = self._tx.clone()
-        self._streams.append(stream)
-        return stream
-
-    async def body(self, task_group, task_status):
-        log.debug('starting %s', self)
-        self._tx, self._rx = anyio.create_memory_object_stream()
-        task_group.start_soon(self.handler, self._rx)
-        self._mark_started(task_status)
-        log.debug('started %s', self)
-
-    async def cleanup(self):
-        # Close all the clones of our inbound stream that we handed out.
-        for stream in self._streams:
-            stream.close()
-        log.debug('stopped %s', self)
 
 
 class Manager:
@@ -214,12 +173,7 @@ class Manager:
                 for stream_receiver in stream_receivers:
                     if not stream_receiver.is_running:
                         await self._task_group.start(stream_receiver)
-                for informer in self.cache.get_informers_by(resource=resource):
-                    for stream_receiver in stream_receivers:
-                        if not informer.has_stream(key=stream_receiver):
-                            informer.add_stream(
-                                stream_receiver.stream, key=stream_receiver
-                            )
+                    self.cache.attach(stream_receiver)
             else:
                 for stream_receiver in stream_receivers:
                     stream_receiver.stop()

@@ -311,9 +311,7 @@ class Controller(Task):
 
         for source in self._event_sources:
             await task_group.start(source)
-            for informer in self.cache.get_informers_by(resource=source.resource):
-                if not informer.has_stream(key=source):
-                    informer.add_stream(source.stream, key=source)
+            self.cache.attach(source)
 
         log.info('started %s', self)
         self._mark_started(task_status)

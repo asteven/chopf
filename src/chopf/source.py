@@ -1,9 +1,8 @@
 from __future__ import annotations
 
-import dataclasses
 import logging
 from collections.abc import Awaitable, Callable, Iterable, Sequence
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 import anyio
 from anyio.streams.memory import (
@@ -22,6 +21,7 @@ if TYPE_CHECKING:
 
 __all__ = [
     'EventSource',
+    'StreamReceiver',
 ]
 
 log = logging.getLogger(__name__)
@@ -29,45 +29,87 @@ log = logging.getLogger(__name__)
 RequestIterable = Iterable['Request']
 HandlerResult = RequestIterable | None
 HandlerCallable = Callable[..., HandlerResult | Awaitable[HandlerResult]]
-PredicateCallable = Callable[[Any], bool | Awaitable[bool]]
+PredicateCallable = Callable[[object], bool | Awaitable[bool]]
+ReceiverCallable = Callable[[MemoryObjectReceiveStream], Awaitable[None]]
 
 
-@dataclasses.dataclass
-class EventSource(Task):
-    queue: Workqueue
-    resource: lkr.Resource
-    handler: HandlerCallable
-    kwargs: dict[str, Any] | None = None
-    predicates: Sequence[PredicateCallable] | None = None
+class StreamReceiver(Task):
+    """Receives the events of all informers of one resource.
 
-    def __post_init__(self) -> None:
-        Task.__init__(self)
-        self._informer_streams: dict[Any, Any] = {}
-        self._streams: list[MemoryObjectSendStream[Any]] = []
-        self._tx: MemoryObjectSendStream[Any] | None = None
-        self._rx: MemoryObjectReceiveStream[Any] | None = None
-        if self.kwargs is None:
-            self.kwargs = {}
+    Informers send events into cloned send-ends of the receiver's memory
+    stream (handed out via the stream property; Cache.attach wires
+    receivers to informers). The receiver coroutine consumes the events
+    from the receive end.
+    """
 
-    def __repr__(self) -> str:
-        return f'<{self.__class__.__name__} {identity.gvk(self.resource)}>'
+    def __init__(self, resource: lkr.Resource, receiver: ReceiverCallable) -> None:
+        super().__init__()
+        self.resource = resource
+        self.receiver = receiver
+        self._tx: MemoryObjectSendStream | None = None
+        self._rx: MemoryObjectReceiveStream | None = None
+        self._streams: list[MemoryObjectSendStream] = []
 
     def __hash__(self) -> int:
         return hash(
             (
                 identity.api_version(self.resource),
                 identity.kind(self.resource),
-                self.handler,
+                self.receiver,
             )
         )
 
-    async def event_stream_handler(self) -> None:
-        if self._rx is None:
-            raise RuntimeError(
-                'event stream handler started before receiver was initialized'
-            )
-        async with self._rx:
-            async for event in self._rx:
+    def __repr__(self) -> str:
+        return (
+            f'<{self.__class__.__name__} {identity.gvk(self.resource)} {self.receiver}>'
+        )
+
+    @property
+    def stream(self) -> MemoryObjectSendStream:
+        if self._tx is None:
+            raise RuntimeError('event stream requested before the receiver was started')
+        stream = self._tx.clone()
+        self._streams.append(stream)
+        return stream
+
+    async def body(self, task_group, task_status) -> None:
+        log.debug('starting %s', self)
+        self._tx, self._rx = anyio.create_memory_object_stream()
+        task_group.start_soon(self.receiver, self._rx)
+        self._mark_started(task_status)
+        log.debug('started %s', self)
+
+    async def cleanup(self) -> None:
+        # Close all the clones of our inbound stream that we handed out.
+        for stream in self._streams:
+            stream.close()
+        log.debug('stopped %s', self)
+
+
+class EventSource(StreamReceiver):
+    """A stream receiver that turns events into requests on a workqueue.
+
+    Events have to pass all predicates first; the handler then maps an
+    event to the requests which are queued for reconcilation.
+    """
+
+    def __init__(
+        self,
+        queue: Workqueue,
+        resource: lkr.Resource,
+        handler: HandlerCallable,
+        kwargs: dict | None = None,
+        predicates: Sequence[PredicateCallable] | None = None,
+    ) -> None:
+        super().__init__(resource, receiver=self._receive_events)
+        self.queue = queue
+        self.handler = handler
+        self.kwargs = kwargs if kwargs is not None else {}
+        self.predicates = predicates
+
+    async def _receive_events(self, rx: MemoryObjectReceiveStream) -> None:
+        async with rx:
+            async for event in rx:
                 log.debug('received event: %s', event)
                 should_run = True
                 if self.predicates is not None:
@@ -85,33 +127,5 @@ class EventSource(Task):
                                 await self.queue.add(request)
                     except Exception:
                         # TODO: proper error handling
-                        log.error('FAILED to process %s', event)
-                        if hasattr(event, 'obj'):
-                            print(event.obj)
-                        elif hasattr(event, 'old'):
-                            print(event.old)
-                            print(event.new)
+                        log.exception('FAILED to process %s', event)
                         raise
-
-    @property
-    def stream(self) -> MemoryObjectSendStream[Any]:
-        if self._tx is None:
-            raise RuntimeError(
-                'event stream requested before transmitter was initialized'
-            )
-        stream = self._tx.clone()
-        self._streams.append(stream)
-        return stream
-
-    async def body(self, task_group, task_status) -> None:
-        log.debug('starting %s', self)
-        self._tx, self._rx = anyio.create_memory_object_stream()
-        task_group.start_soon(self.event_stream_handler)
-        self._mark_started(task_status)
-        log.debug('started %s', self)
-
-    async def cleanup(self) -> None:
-        # Close all the clones of our inbound stream that we handed out.
-        for stream in self._streams:
-            stream.close()
-        log.debug('stopped %s', self)

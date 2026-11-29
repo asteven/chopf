@@ -2,7 +2,7 @@ import anyio
 import anyio.lowlevel
 import pytest
 
-from chopf.manager.manager import StreamReceiver
+from chopf.source import StreamReceiver
 
 
 class DummyResource:
@@ -21,7 +21,7 @@ async def test_stream_receiver_dispatches_to_handler():
             async for item in rx:
                 received.append(item)
 
-    receiver = StreamReceiver(resource=DummyResource, handler=handler)
+    receiver = StreamReceiver(resource=DummyResource, receiver=handler)
 
     async with anyio.create_task_group() as tg:
         await tg.start(receiver)

@@ -142,6 +142,12 @@ class Cache(Task):
                 await self._task_group.start(informer)
         self._synced.set()
 
+    def attach(self, receiver):
+        """Attach a stream receiver to all informers of its resource."""
+        for informer in self.get_informers_by(resource=receiver.resource):
+            if not informer.has_stream(key=receiver):
+                informer.add_stream(receiver.stream, key=receiver)
+
     def add_informer(self, informer):
         self._informers.append(informer)
 
