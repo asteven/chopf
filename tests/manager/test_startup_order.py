@@ -69,11 +69,11 @@ async def test_internal_runtime_start_sequence(manager, monkeypatch):
             task_status.started()
             await anyio.sleep_forever()
 
-        def reconcile_informers(self):
-            events.append('reconcile_informers')
+        def set_membership(self, resources, namespaces, all_namespaces=False):
+            events.append('set_membership')
 
-        async def reconcile(self):
-            events.append('cache_reconcile')
+        async def sync(self):
+            events.append('cache_sync')
 
     class FakeController:
         async def __call__(self, task_status):
@@ -93,10 +93,10 @@ async def test_internal_runtime_start_sequence(manager, monkeypatch):
         await runtime.start(tg)
         tg.cancel_scope.cancel()
 
-    cache_events = ['cache_start', 'reconcile_informers']
+    cache_events = ['cache_start', 'set_membership']
     controller_starts = [f'controller_start:{id(c)}' for c in controllers]
     drains = [f'wait_idle:{id(c)}' for c in controllers]
-    assert events == (cache_events + controller_starts + ['cache_reconcile'] + drains)
+    assert events == (cache_events + controller_starts + ['cache_sync'] + drains)
 
 
 @pytest.mark.anyio

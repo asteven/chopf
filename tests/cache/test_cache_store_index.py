@@ -107,6 +107,6 @@ async def test_cache_reconcile_without_task_group_is_not_synced():
     against an empty store)."""
     cache = Cache(DummyApiClient())
 
-    await cache.reconcile()
+    await cache.sync()
 
     assert not cache.is_synced

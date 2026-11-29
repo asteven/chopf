@@ -80,6 +80,10 @@ class Manager:
         self._task_group = None  # regular taskgroup
         self._stop = None
         self._exit = anyio.Event()
+        # Serializes membership syncs: add/remove_namespace/resource may
+        # be called concurrently (e.g. from HTTP handlers of an
+        # embedding application).
+        self._membership_lock = anyio.Lock()
 
     def __repr__(self):
         _id = id(self)
@@ -149,43 +153,47 @@ class Manager:
         log.debug('start %r', self)
         self._stop = anyio.Event()
         await self._main_task_group.start(self._start)
-        self.is_active = True
 
-    def configure_cache(self):
-        self.cache._all_namespaces = self.all_namespaces
-        if not self.all_namespaces:
-            self.cache.namespaces = self._active_namespaces.copy()
-        self.cache.resources = self._active_resources.copy()
+    async def sync_membership(self):
+        """Apply the active membership (resources x namespaces) to the
+        payload: configure the shared cache, then start or stop stream
+        receivers and controllers to match.
 
-    async def sync_membership(self, startup=False):
-        log.debug(f'sync_membership: is_active: {self.is_active},  startup={startup}')
-        if not self.is_active and not startup:
+        No-op until the payload has been started: add/remove_* calls
+        before startup only record the membership, the initial sync
+        applies it. Concurrent calls are serialized.
+        """
+        if not self.is_active:
+            log.debug('sync_membership: not active, membership only recorded')
             return
 
-        self.configure_cache()
+        async with self._membership_lock:
+            self.cache.set_membership(
+                self._active_resources,
+                self._active_namespaces,
+                self.all_namespaces,
+            )
 
-        self.cache.reconcile_informers()
+            # Start or stop stream receivers and connect them to their informers.
+            for resource, stream_receivers in self._stream_receivers.items():
+                if resource in self._active_resources:
+                    for stream_receiver in stream_receivers:
+                        if not stream_receiver.is_running:
+                            await self._task_group.start(stream_receiver)
+                        self.cache.attach(stream_receiver)
+                else:
+                    for stream_receiver in stream_receivers:
+                        stream_receiver.stop()
 
-        # Start or stop stream receivers and connect them to their informers.
-        for resource, stream_receivers in self._stream_receivers.items():
-            if resource in self._active_resources:
-                for stream_receiver in stream_receivers:
-                    if not stream_receiver.is_running:
-                        await self._task_group.start(stream_receiver)
-                    self.cache.attach(stream_receiver)
-            else:
-                for stream_receiver in stream_receivers:
-                    stream_receiver.stop()
+            # Start or stop controllers and connect them to their informers.
+            for resource, controller in self._controllers.items():
+                if resource in self._active_resources:
+                    if not controller.is_running:
+                        await self._task_group.start(controller)
+                else:
+                    controller.stop()
 
-        # Start or stop controllers and connect them to their informers.
-        for resource, controller in self._controllers.items():
-            if resource in self._active_resources:
-                if not controller.is_running:
-                    await self._task_group.start(controller)
-            else:
-                controller.stop()
-
-        await self.cache.reconcile()
+            await self.cache.sync()
 
     def _collect_informer_configs(self):
         """Merge the informer builders' specs into per-resource configs
@@ -247,17 +255,16 @@ class Manager:
                     # Verify resources.
                     await self._verify_resources()
 
-                    # Initial cache config.
-                    self.configure_cache()
-
                     # Start the cache and wait until it is running, so
                     # sync_membership can rely on its task group existing.
                     await tg.start(self.cache)
 
-                    # Initial reconcilation.
-                    tg.start_soon(self.sync_membership, True)
+                    # From here on membership changes sync immediately;
+                    # kick off the initial sync, which applies the
+                    # membership recorded so far.
+                    self.is_active = True
+                    tg.start_soon(self.sync_membership)
 
-                    # log.debug('started %s', self)
                     log.info('started %s', self)
                     task_status.started()
 

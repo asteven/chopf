@@ -101,7 +101,20 @@ class Cache(Task):
                     except KeyError:
                         pass
 
-    def reconcile_informers(self):
+    def set_membership(self, resources, namespaces, all_namespaces=False):
+        """Set new membership and plan the informers to match.
+
+        Purges stores of removed resources/namespaces, stops obsolete
+        informers and creates missing ones. Created informers are not
+        started here: consumers attach first, then sync() starts them.
+        """
+        self._all_namespaces = all_namespaces
+        if not all_namespaces:
+            self.namespaces = set(namespaces)
+        self.resources = set(resources)
+        self._reconcile_informers()
+
+    def _reconcile_informers(self):
         self._synced = anyio.Event()
         resource_classes = {ref_for(resource): resource for resource in self.resources}
         if self._all_namespaces:
@@ -130,12 +143,13 @@ class Cache(Task):
             resource = resource_classes[ref.resource]
             self.get_informer(resource, namespace=ref.namespace)
 
-    async def reconcile(self):
+    async def sync(self):
+        """Start all pending informers and report the cache as synced."""
         if self._task_group is None:
             # The cache is not running: informers cannot start, so we
             # must not report the cache as synced. Controllers would
             # reconcile against an empty store.
-            log.warning('reconcile called on a cache that is not running')
+            log.warning('sync called on a cache that is not running')
             return
         # Ensure all informers are running. Note that task_group.start()
         # returns after the informer's initial list has completed, so

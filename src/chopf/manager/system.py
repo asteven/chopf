@@ -72,7 +72,7 @@ class InternalRuntime:
 
     def _configure_cache(self):
         """Static membership: informers for the internal resources only."""
-        self.cache.resources = {spec.resource for spec in self._specs}
+        self.cache.set_membership({spec.resource for spec in self._specs}, set())
 
     async def start(self, task_group):
         """Start the runtime inside the given task group.
@@ -81,19 +81,17 @@ class InternalRuntime:
         have completed their initial list and the controllers have
         processed the initial cluster state.
         """
-        self._configure_cache()
-
         # Start the cache task and create the informers, then start the
         # controllers so their event sources are connected before the
         # informers' initial list dispatches.
         await task_group.start(self.cache)
-        self.cache.reconcile_informers()
+        self._configure_cache()
         for controller in self._controllers.values():
             await task_group.start(controller)
 
         # Now let the informers list; cache.synced releases the
         # controllers' reconcilers.
-        await self.cache.reconcile()
+        await self.cache.sync()
 
         # Wait until the controllers have processed the initial state
         # (CRDs registered, namespaces observed) before the payload starts.

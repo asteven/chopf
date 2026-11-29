@@ -11,6 +11,7 @@ Seams under test:
   cache.get_informers_by(), never through mocked internals.
 """
 
+import anyio
 import pytest
 from lightkube import AsyncClient as LightkubeAsyncClient
 from lightkube.resources.core_v1 import ConfigMap, Pod
@@ -70,7 +71,8 @@ async def test_namespaces_added_while_inactive_become_informers_at_startup(manag
     assert informer_set(manager) == set()
 
     # The startup sync plans informers for the recorded membership.
-    await manager.sync_membership(startup=True)
+    manager.is_active = True
+    await manager.sync_membership()
     assert informer_set(manager) == {(Pod, 'ns-1'), (Pod, 'ns-2')}
 
 
@@ -143,3 +145,33 @@ def test_informer_builder_cached(manager):
     builder_b = manager.informer(Pod)
 
     assert builder_a is builder_b
+
+
+@pytest.mark.anyio
+async def test_concurrent_membership_syncs_are_serialized(manager):
+    """Embedded applications may call add/remove_namespace/resource
+    concurrently (e.g. from HTTP handlers); syncs must not interleave."""
+    manager._setup_runtime()
+    manager.is_active = True
+    await manager.add_resource(resource=Pod)
+
+    active = 0
+    max_active = 0
+    real_sync = manager.cache.sync
+
+    async def recording_sync():
+        nonlocal active, max_active
+        active += 1
+        max_active = max(max_active, active)
+        await anyio.sleep(0.05)
+        active -= 1
+        await real_sync()
+
+    manager.cache.sync = recording_sync
+
+    async with anyio.create_task_group() as tg:
+        for i in range(5):
+            tg.start_soon(manager.add_namespace, f'ns-{i}')
+
+    assert max_active == 1
+    assert informer_set(manager) == {(Pod, f'ns-{i}') for i in range(5)}
