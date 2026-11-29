@@ -62,6 +62,16 @@ def _run(
             help='Watch the given namespaces instead of the default. Can be given multiple times.',
         ),
     ] = None,
+    leader_election_id: Annotated[
+        str | None,
+        typer.Option(
+            '--leader-election-id',
+            envvar='CHOPF_LEADER_ELECTION_ID',
+            help='Enable leader election with the given election ID: run any '
+            'number of replicas, only one reconciles. The ID identifies the '
+            'operator — all its replicas must use the same one.',
+        ),
+    ] = None,
 ) -> None:
     debug = ctx.obj['debug']
 
@@ -73,6 +83,9 @@ def _run(
         modules=modules,
     )
     from chopf import manager
+
+    if leader_election_id is not None:
+        manager.enable_leader_election(leader_election_id)
 
     try:
         manager.run(

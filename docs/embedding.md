@@ -43,6 +43,46 @@ Signals are your own business in this mode; stop the manager with
 `chopf.manager.stop()` (which lets `await manager(...)` return) or by
 cancelling the task group.
 
+## High availability
+
+Run the operator n times — exactly one reconciles. Replicas race for
+the election; only the winner runs the payload (the shared cache and
+your controllers). Followers run only the small internal runtime and
+take over when the winner stops renewing.
+
+Enable it where the replica count lives — the deployment, not the
+code. If you scale an operator beyond one replica, set the election ID
+next to `replicas:` in the manifest:
+
+```
+chopf run --leader-election-id my-operator --modules my.operator
+# or: CHOPF_LEADER_ELECTION_ID=my-operator
+```
+
+Embedded managers use the manager method instead:
+
+```python
+import chopf
+
+chopf.manager.enable_leader_election('my-operator')
+```
+
+The election ID identifies the operator: all its replicas must use the
+same one, and different operators in the same namespace need different
+ones. Identity per replica is automatic (`manager.operator_id`).
+
+Mechanics: the election is backed by a
+[Lease](https://kubernetes.io/docs/concepts/architecture/leases/) named
+after the election ID in the manager's namespace. The timing follows
+controller-runtime's defaults: the leader renews every 10 seconds,
+followers take over after 15 seconds without a renewal. On graceful
+shutdown the leader releases the lease, so failover happens within a
+second.
+
+Leader election needs `get;list;watch;create;update` on `leases`
+(`coordination.k8s.io`) in the manager's namespace — included in the
+generated RBAC (`chopf rbac`) automatically.
+
 ## Runtime control
 
 Membership — which namespaces and resources are watched — can change

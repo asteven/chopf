@@ -33,6 +33,10 @@ namespace of the current kubeconfig context. Namespace and resource
 membership is continuously reconciled with the cluster: namespaces that
 (dis)appear and CRDs that come and go are picked up at runtime.
 
+`--leader-election-id NAME` (or the `CHOPF_LEADER_ELECTION_ID` env var)
+enables leader election: run any number of replicas, only one
+reconciles. See [High availability](./embedding.md#high-availability).
+
 ## chopf crd
 
 Print the CRDs for all custom resources registered in the given

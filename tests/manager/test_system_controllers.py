@@ -118,3 +118,37 @@ def test_materialize_builder_spec_registers_a_plain_controller(manager):
 
     assert type(controller) is Controller
     assert manager.controllers[CustomResourceDefinition] is controller
+
+
+def test_internal_runtime_includes_the_lease_controller_with_leader_election():
+    """Leader election gates the payload: the LeaseController joins the
+    always-on runtime, so followers run it too."""
+    manager = Manager(leader_election_id='test-leader')
+    manager._setup_runtime()
+    runtime = InternalRuntime(manager)
+    runtime._setup_controllers()
+
+    from lightkube.resources.coordination_v1 import Lease
+
+    from chopf.manager.controllers import LeaseController
+
+    lease_controller = runtime.controllers[Lease]
+    assert isinstance(lease_controller, LeaseController)
+    assert lease_controller.manager is manager
+    # The internal controllers work against the runtime's own cache.
+    assert lease_controller.cache is runtime.cache
+
+
+def test_internal_runtime_cache_watches_the_manager_namespace_with_leader_election():
+    """Leases are namespaced: the manager's own namespace joins the
+    internal cache membership so the lease informer is planned."""
+    manager = Manager(leader_election_id='test-leader')
+    manager._setup_runtime()
+    runtime = InternalRuntime(manager)
+    runtime._setup_controllers()
+    runtime._configure_cache()
+
+    from lightkube.resources.coordination_v1 import Lease
+
+    assert runtime.cache.namespaces == {'default'}
+    assert Lease in runtime.cache.resources

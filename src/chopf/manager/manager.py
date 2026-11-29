@@ -37,11 +37,21 @@ async def signal_handler(scope: CancelScope):
 
 
 class Manager:
-    def __init__(self):
+    def __init__(self, leader_election_id=None):
         self.all_namespaces = False
         self.namespaces = None
         self.resources = set()
         self.debug = False
+        # High availability: with leader election the payload (shared
+        # cache + user controllers) only runs while this replica holds
+        # the lease — run the operator n times, exactly one reconciles.
+        # The LeaseController (internal runtime) acquires, renews and
+        # loses the lease, starting and stopping the payload to match.
+        # Setting an election ID is what turns leader election on.
+        self.leader_election_id = leader_election_id
+        # Whether the payload has been started (start() is idempotent:
+        # the LeaseController calls it on every acquire/renew).
+        self._payload_running = False
         # Instrumentation seam; assign your own Observer before run().
         self.observer = Observer()
         # Runtime components (lightkube client, cache, client facades,
@@ -84,6 +94,29 @@ class Manager:
         # be called concurrently (e.g. from HTTP handlers of an
         # embedding application).
         self._membership_lock = anyio.Lock()
+
+    @property
+    def leader_election(self):
+        """Whether leader election is on — i.e. an election ID is set."""
+        return self.leader_election_id is not None
+
+    def enable_leader_election(self, leader_election_id):
+        """Enable high availability via leader election.
+
+        Run the operator n times: replicas race for the election —
+        backed by a Lease object named after the election ID in the
+        manager's namespace — and only the winner runs the payload
+        (shared cache + user controllers): exactly one reconciles.
+        Followers run only the small internal runtime and take over
+        when the winner stops renewing.
+
+        The election ID identifies the operator: all its replicas must
+        use the same one, and different operators in the same namespace
+        need different ones.
+        """
+        if not leader_election_id:
+            raise exceptions.Error('leader election requires an election ID')
+        self.leader_election_id = leader_election_id
 
     def __repr__(self):
         _id = id(self)
@@ -140,19 +173,42 @@ class Manager:
             self._active_resources.remove(resource)
             await self.sync_membership()
 
-    def stop(self):
-        log.debug('stop %r', self)
-        self._exit.set()
+    def stop_payload(self):
+        """Stop the payload — shared cache and user controllers — without
+        exiting the process.
+
+        Leader election calls this when the lease is lost: the internal
+        runtime keeps running, so the replica can acquire leadership
+        later. The payload can be started again with start().
+        """
+        if not self._payload_running:
+            return
+        log.debug('stop payload %r', self)
+        self._payload_running = False
+        self.is_active = False
         if self._stop is not None:
             self._stop.set()
         if self._task_group:
             self._task_group.cancel_scope.cancel()
-        self.is_active = False
+
+    def stop(self):
+        log.debug('stop %r', self)
+        self._exit.set()
+        self.stop_payload()
 
     async def start(self):
+        if self._payload_running:
+            # Idempotent: the LeaseController calls start() on every
+            # successful acquire and renew.
+            return
         log.debug('start %r', self)
+        self._payload_running = True
         self._stop = anyio.Event()
-        await self._main_task_group.start(self._start)
+        try:
+            await self._main_task_group.start(self._start)
+        except BaseException:
+            self._payload_running = False
+            raise
 
     async def sync_membership(self):
         """Apply the active membership (resources x namespaces) to the
@@ -343,7 +399,12 @@ class Manager:
                 # user controllers.
                 await self.internal_runtime.start(tg)
 
-                tg.start_soon(self.start)
+                # With leader election the LeaseController (internal
+                # runtime) starts and stops the payload as leadership is
+                # acquired and lost; without it the payload runs
+                # unconditionally.
+                if not self.leader_election:
+                    tg.start_soon(self.start)
 
                 # Wait until told otherwise.
                 await self._exit.wait()

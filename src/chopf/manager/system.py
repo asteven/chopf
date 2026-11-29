@@ -1,7 +1,7 @@
 """Internal runtime: the always-on part of the operator.
 
-Runs the built-in controllers (CRDs, namespaces, and later leader
-election) with a dedicated, static cache and their own clients —
+Runs the built-in controllers (CRDs, namespaces, and — when enabled —
+leader election) with a dedicated, static cache and their own clients —
 independent of the manager's shared, membership-driven cache (the
 "leader payload").
 
@@ -22,7 +22,7 @@ import logging
 from ..cache import Cache
 from ..client import AsyncClient, SyncClient
 from ..specs import ControllerSpec
-from .controllers import CrdController, NamespaceController
+from .controllers import CrdController, LeaseController, NamespaceController
 
 log = logging.getLogger(__name__)
 
@@ -64,15 +64,24 @@ class InternalRuntime:
         specs = [ControllerSpec.from_class(CrdController)]
         if not self.manager.all_namespaces:
             specs.append(ControllerSpec.from_class(NamespaceController))
-        # TODO: leader election is not implemented. Once it is, the
-        #       LeaseController joins this runtime and gates the payload.
+        if self.manager.leader_election:
+            # Leader election gates the payload: the LeaseController
+            # starts and stops it as the lease is acquired and lost.
+            specs.append(ControllerSpec.from_class(LeaseController))
         for spec in specs:
             self._materialize(spec)
         self._specs = specs
 
     def _configure_cache(self):
-        """Static membership: informers for the internal resources only."""
-        self.cache.set_membership({spec.resource for spec in self._specs}, set())
+        """Static membership: informers for the internal resources only.
+
+        Leases are namespaced: with leader election the manager's own
+        namespace joins the membership so the lease informer is planned.
+        """
+        namespaces = set()
+        if self.manager.leader_election:
+            namespaces.add(self.manager.manager_namespace)
+        self.cache.set_membership({spec.resource for spec in self._specs}, namespaces)
 
     async def start(self, task_group):
         """Start the runtime inside the given task group.

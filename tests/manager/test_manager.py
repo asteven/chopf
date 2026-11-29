@@ -175,3 +175,47 @@ async def test_concurrent_membership_syncs_are_serialized(manager):
 
     assert max_active == 1
     assert informer_set(manager) == {(Pod, f'ns-{i}') for i in range(5)}
+
+
+@pytest.mark.anyio
+async def test_payload_start_is_idempotent(manager):
+    """The LeaseController calls start() on every successful acquire and
+    renew; a second start while the payload runs must be a no-op."""
+    manager._payload_running = True
+    # Would fail on _main_task_group (None) without the guard.
+    await manager.start()
+
+
+def test_stop_payload_does_not_exit_the_process(manager):
+    """Losing the lease stops the payload but keeps the process — and
+    its internal runtime — alive, so leadership can be re-acquired."""
+    manager._payload_running = True
+    manager.is_active = True
+
+    manager.stop_payload()
+
+    assert not manager._exit.is_set()
+    assert manager._payload_running is False
+    assert manager.is_active is False
+
+
+def test_stop_payload_without_payload_is_a_noop(manager):
+    manager._stop = None
+    manager.stop_payload()
+    assert manager._payload_running is False
+
+
+def test_stop_exits_and_stops_the_payload(manager):
+    manager._payload_running = True
+
+    manager.stop()
+
+    assert manager._exit.is_set()
+    assert manager._payload_running is False
+
+
+def test_enable_leader_election(manager):
+    manager.enable_leader_election('my-operator')
+
+    assert manager.leader_election is True
+    assert manager.leader_election_id == 'my-operator'
