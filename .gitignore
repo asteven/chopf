@@ -13,7 +13,6 @@ uv.lock
 .python-version
 
 tmp/
-docs/
 _*/
 
 # local scratch

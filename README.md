@@ -1,6 +1,30 @@
 # chopf
 
-A kubernetes controller runtime for python.
+A kubernetes controller runtime for python, loosely modeled after the
+[controller-runtime implementation](https://book.kubebuilder.io/architecture).
+
+- **Controllers** reconcile kubernetes resources, declared with a small
+  decorator API. Async and sync reconcile functions are both supported.
+- **Informers** keep local, indexed stores of kubernetes objects up to
+  date and can be used standalone — chopf is useful as a cache library,
+  not only for operators.
+- **One binary, dynamic membership**: namespaces and custom resources
+  are discovered and watched at runtime; CRDs and namespaces that come
+  and go are picked up automatically.
+- **Embeddable**: the machinery runs inside your own application (e.g. a
+  web app) just as well as standalone.
+- Built on [anyio](https://anyio.readthedocs.io/) (structured
+  concurrency) and [lightkube](https://lightkube.readthedocs.io/).
+
+The public API is three seams:
+
+| Seam | What it's for |
+|---|---|
+| `chopf.controller(Resource)` | everything about reconciling a resource |
+| `chopf.informer(Resource)` | everything about the shared informer for a resource: streams, transforms, tunables, indexers, store access |
+| `chopf.manager` | running the operator, runtime control, embedding |
+
+Everything a user needs is exported from the top-level `chopf` package.
 
 
 ## Example
@@ -61,46 +85,17 @@ Watch the chaos-pod Pod being started and stopped:
 NAME        READY   STATUS    RESTARTS   AGE
 chaos-pod   1/1     Running   0          7s
 chaos-pod   1/1     Terminating   0          21s
-chaos-pod   0/1     Terminating   0          23s
-chaos-pod   0/1     Terminating   0          23s
-chaos-pod   0/1     Terminating   0          23s
-chaos-pod   0/1     Pending       0          0s
-chaos-pod   0/1     Pending       0          0s
-chaos-pod   0/1     ContainerCreating   0          0s
-chaos-pod   0/1     ContainerCreating   0          3s
-chaos-pod   1/1     Running             0          6s
-chaos-pod   1/1     Terminating         0          21s
 ...
 ```
 
 
-## High level overview
+## Documentation
 
-chopf is loosly modeled after the [kubernetes controller-runtime implementation](https://book.kubebuilder.io/architecture).
+- [Concepts and architecture](./docs/index.md)
+- [Controllers](./docs/controllers.md)
+- [Informers and stores](./docs/informers.md)
+- [Custom resources, CRDs and RBAC](./docs/resources.md)
+- [The manager: running, runtime control, embedding](./docs/embedding.md)
+- [CLI reference](./docs/cli.md)
 
-- Store/Index: a local store for kubernetes objects with optional indexers that provide indexed views of the store
-- Informer: lists and watches kubernetes objects and populates a store
-- Controller: reconciles objects for a single kubernetes resource
-- Cache: manages stores and informers for selected (and active) namespaces and resources
-- Builders: declarative interfaces to create stores, informers or controllers
-- Manager: manages namespaces, resources and controllers and ties everything together
-
-
-### High level API
-
-There are some examples showing the high level API in the ./examples folder.
-
-
-You can run them like this:
-
-```sh
-uv run chopf run ./examples/controller_pod_async.py
-```
-For verbose output, use `chopf -v run ...`, for debug output `chopf -d run ...`.
-
-To have something to show/list/view/play there's a replicaset definition you can use:
-
-```
-kubectl apply -f ./examples/hello-repliaset.yaml
-```
-
+More runnable examples live in [./examples](./examples/).
