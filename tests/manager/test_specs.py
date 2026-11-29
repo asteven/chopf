@@ -15,6 +15,7 @@ from lightkube.resources.core_v1 import Pod
 manager_mod = importlib.import_module('chopf.manager.manager')
 builders_mod = importlib.import_module('chopf.manager.builders')
 
+from chopf import exceptions
 from chopf.cache.index import Indexer
 from chopf.specs import ControllerSpec, InformerSpec
 
@@ -255,3 +256,31 @@ def test_store_index_decorator_registers_a_working_index(manager):
     store.add(pod)
 
     assert store.get_index('by-ns')['default'] == [pod]
+
+
+def test_informer_builders_merge_into_shared_informer_config(manager):
+    def strip(obj):
+        return obj
+
+    informer = manager.informer(Pod)
+    informer.transform()(strip)
+    manager.informer(Pod, name='other', timeout=5)
+
+    configs = manager._collect_informer_configs()
+    assert configs[Pod] == {'transformer': strip, 'timeout': 5}
+
+
+def test_informer_tunables_can_be_given_later(manager):
+    manager.informer(Pod)
+    manager.informer(Pod, timeout=5, resync_after=60)
+
+    configs = manager._collect_informer_configs()
+    assert configs[Pod] == {'timeout': 5, 'resync_after': 60}
+
+
+def test_conflicting_informer_configs_are_an_error(manager):
+    manager.informer(Pod, name='a', timeout=5)
+    manager.informer(Pod, name='b', timeout=10)
+
+    with pytest.raises(exceptions.Error, match='conflicting informer'):
+        manager._collect_informer_configs()

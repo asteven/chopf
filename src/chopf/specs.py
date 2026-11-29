@@ -106,11 +106,18 @@ class ControllerSpec:
 
 @dataclasses.dataclass(frozen=True)
 class InformerSpec:
-    """Everything needed to construct and wire an Informer's receivers."""
+    """Configuration for a resource's shared informer, plus the receivers
+    to wire to it.
+
+    resync_after/timeout of None leave the Informer's own defaults in
+    place. The manager merges the specs of all informer builders for the
+    same resource into one informer config; conflicting values are an
+    error.
+    """
 
     resource: t.Any
     name: str | None = None
     resync_after: float | None = None
-    timeout: float = 10
+    timeout: float | None = None
     transformer: t.Callable | None = None
     stream_receivers: tuple = ()

@@ -187,6 +187,32 @@ class Manager:
 
         await self.cache.reconcile()
 
+    def _collect_informer_configs(self):
+        """Merge the informer builders' specs into per-resource configs
+        for the shared informers.
+
+        Informers are shared per resource, so their configuration
+        (transformer, resync_after, timeout) is per resource too, no
+        matter which builder registered it. Conflicting values for the
+        same resource are a configuration error.
+        """
+        configs = {}
+        for builder in self._builders['informer'].values():
+            spec = builder.to_spec()
+            config = configs.setdefault(spec.resource, {})
+            for field in ('transformer', 'resync_after', 'timeout'):
+                value = getattr(spec, field)
+                if value is None:
+                    continue
+                if field in config and config[field] != value:
+                    raise exceptions.Error(
+                        f'conflicting informer configuration for '
+                        f'{identity.gvk(spec.resource)}: {field!r} is '
+                        f'configured more than once with different values'
+                    )
+                config[field] = value
+        return configs
+
     def add_stream_receiver(self, stream_receiver):
         try:
             _list = self._stream_receivers[stream_receiver.resource]
@@ -280,6 +306,9 @@ class Manager:
 
         log.debug('startup %s', self)
 
+        # Configure the shared informers from the informer builders and
+        # create their stream receivers.
+        self.cache.informer_configs = self._collect_informer_configs()
         for builder in self._builders['informer'].values():
             log.debug('creating stream receivers from informer builder: %r', builder)
             spec = builder.to_spec()
@@ -379,8 +408,16 @@ class Manager:
             _builders[key] = builder
         return builder
 
-    def informer(self, resource, name=None):
-        """Decorator that creates and returns a informer builder."""
+    def informer(self, resource, name=None, resync_after=None, timeout=None):
+        """Decorator that creates and returns a informer builder.
+
+        The builder configures the shared informer for the resource:
+        resync_after and timeout tune its list/watch behavior, the
+        transform decorator registers a transformer applied to objects
+        before they hit the store. Informers are shared per resource;
+        conflicting values from different builders are an error,
+        detected when the configs are merged (_collect_informer_configs).
+        """
         _builders = self._builders['informer']
         self.register_resource(resource)
         if name is not None:
@@ -389,6 +426,17 @@ class Manager:
             key = resource
         builder = _builders.get(key, None)
         if builder is None:
-            builder = InformerBuilder(self, resource, name=name)
+            builder = InformerBuilder(
+                self,
+                resource,
+                name=name,
+                resync_after=resync_after,
+                timeout=timeout,
+            )
             _builders[key] = builder
+        else:
+            if resync_after is not None:
+                builder.resync_after = resync_after
+            if timeout is not None:
+                builder.timeout = timeout
         return builder

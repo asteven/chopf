@@ -103,3 +103,49 @@ async def test_informer_normalizes_metadata_before_store_and_dispatch(pod_factor
     assert event.obj.metadata.labels == {}
     assert event.obj.metadata.finalizers == []
     assert store.get(pod).metadata.annotations == {}
+
+
+def test_cache_applies_informer_configs_to_created_informers():
+    from chopf.cache import Cache
+
+    def strip(obj):
+        return obj
+
+    cache = Cache(
+        api_client=object(),
+        informer_configs={Pod: {'transformer': strip, 'timeout': 5}},
+    )
+
+    informer = cache.get_informer(Pod, namespace='default')
+    assert informer.transformer is strip
+    assert informer.timeout == 5
+
+    # Resources without config get the informer defaults.
+    from lightkube.resources.core_v1 import Namespace
+
+    other = cache.get_informer(Namespace)
+    assert other.transformer is None
+    assert other.timeout == 60
+
+
+@pytest.mark.anyio
+async def test_informer_applies_transformer_before_the_store(pod_factory):
+    store = Indexer()
+
+    def strip_managed_fields(obj):
+        obj.metadata.managedFields = None
+        return obj
+
+    informer = Informer(
+        api_client=object(),
+        store=store,
+        resource=Pod,
+        namespace='default',
+        transformer=strip_managed_fields,
+    )
+
+    pod = pod_factory('foo')
+    pod.metadata.managedFields = [{'manager': 'kubectl'}]
+    await informer._process_event('LISTED', pod)
+
+    assert store.get(pod).metadata.managedFields is None

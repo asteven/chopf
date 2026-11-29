@@ -26,9 +26,12 @@ ALL_NAMESPACES = {'*'}
 
 
 class Cache(Task):
-    def __init__(self, api_client, stores=None):
+    def __init__(self, api_client, stores=None, informer_configs=None):
         super().__init__()
         self.api_client = api_client
+        # Per-resource shared-informer configuration (transformer,
+        # resync_after, timeout), collected from the informer builders.
+        self.informer_configs = informer_configs if informer_configs is not None else {}
         self._all_namespaces = False
         self._namespaces = set()
         self._resources = set()
@@ -200,6 +203,7 @@ class Cache(Task):
                     resource,
                     namespace=namespace,
                     observer=self.observer,
+                    **self.informer_configs.get(resource, {}),
                 )
                 self.add_informer(informer)
         return informer

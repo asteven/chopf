@@ -165,7 +165,7 @@ class InformerBuilder:
         resource,
         name=None,
         resync_after=None,
-        timeout=10,
+        timeout=None,
     ) -> None:
         self.manager = manager
         self.resource = resource
