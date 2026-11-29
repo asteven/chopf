@@ -49,18 +49,11 @@ class InternalRuntime:
         return self._controllers
 
     def _materialize(self, spec):
-        controller = spec.controller_class(
-            self.manager,
-            self.async_client,
-            self.sync_client,
-            self.cache,
-            spec.resource,
-            name=spec.name,
-            predicates=list(spec.predicates),
-            watches=list(spec.watches),
-            tasks=list(spec.tasks),
-            concurrent_reconciles=spec.concurrent_reconciles,
-            wait_for_cache=spec.wait_for_cache,
+        controller = spec.materialize(
+            manager=self.manager,
+            async_client=self.async_client,
+            sync_client=self.sync_client,
+            cache=self.cache,
             observer=self.manager.observer,
         )
         self._controllers[spec.resource] = controller

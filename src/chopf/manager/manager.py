@@ -15,7 +15,6 @@ from .. import exceptions
 from ..builder import resource_rbac
 from ..cache import Cache, Indexer
 from ..client import AsyncClient, SyncClient
-from ..controller import Controller
 from ..observer import Observer
 from ..resources import custom_resource_registry, identity
 from ..source import StreamReceiver
@@ -323,41 +322,15 @@ class Manager:
         log.debug('exiting %s', self)
 
     def _materialize_controller(self, spec):
-        """Construct a controller from a spec — one path for both the
-        builder front-end (plain callables) and the subclass front-end
-        (controller_class set, manager passed explicitly)."""
-        if spec.controller_class is not None:
-            controller = spec.controller_class(
-                self,
-                self.async_client,
-                self.sync_client,
-                self.cache,
-                spec.resource,
-                name=spec.name,
-                predicates=list(spec.predicates),
-                watches=list(spec.watches),
-                tasks=list(spec.tasks),
-                concurrent_reconciles=spec.concurrent_reconciles,
-                wait_for_cache=spec.wait_for_cache,
-                observer=self.observer,
-            )
-        else:
-            controller = Controller(
-                self.async_client,
-                self.sync_client,
-                self.cache,
-                spec.resource,
-                name=spec.name,
-                predicates=list(spec.predicates),
-                watches=list(spec.watches),
-                tasks=list(spec.tasks),
-                reconcile=spec.reconcile,
-                startup=spec.startup,
-                shutdown=spec.shutdown,
-                concurrent_reconciles=spec.concurrent_reconciles,
-                wait_for_cache=spec.wait_for_cache,
-                observer=self.observer,
-            )
+        """Materialize a spec and register the controller for
+        membership-driven start/stop."""
+        controller = spec.materialize(
+            manager=self,
+            async_client=self.async_client,
+            sync_client=self.sync_client,
+            cache=self.cache,
+            observer=self.observer,
+        )
         self._controllers[spec.resource] = controller
         return controller
 

@@ -62,6 +62,47 @@ class ControllerSpec:
             wait_for_cache=getattr(controller_class, 'wait_for_cache', True),
         )
 
+    def materialize(self, *, manager, async_client, sync_client, cache, observer):
+        """Construct the controller described by this spec.
+
+        The single construction path for both front-ends: builder specs
+        (plain callables, controller_class=None) construct a bare
+        Controller; subclass specs construct the declared class, which
+        receives the manager as its first argument.
+        """
+        # Local import: specs are pure data and must stay importable
+        # without pulling in the runtime.
+        from .controller import Controller
+
+        kwargs = {
+            'name': self.name,
+            'predicates': list(self.predicates),
+            'watches': list(self.watches),
+            'tasks': list(self.tasks),
+            'concurrent_reconciles': self.concurrent_reconciles,
+            'wait_for_cache': self.wait_for_cache,
+            'observer': observer,
+        }
+        if self.controller_class is not None:
+            return self.controller_class(
+                manager,
+                async_client,
+                sync_client,
+                cache,
+                self.resource,
+                **kwargs,
+            )
+        return Controller(
+            async_client,
+            sync_client,
+            cache,
+            self.resource,
+            reconcile=self.reconcile,
+            startup=self.startup,
+            shutdown=self.shutdown,
+            **kwargs,
+        )
+
 
 @dataclasses.dataclass(frozen=True)
 class InformerSpec:
