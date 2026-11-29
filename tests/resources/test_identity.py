@@ -11,13 +11,12 @@ from lightkube.models.meta_v1 import ObjectMeta
 from lightkube.resources.core_v1 import Pod
 
 from chopf import crd
-from chopf.resources import ObjectMeta as ChopfObjectMeta
 from chopf.resources import identity
 
 
 @crd.resource(group='tests.chopf', version='v1', scope='Namespaced')
 class Widget:
-    metadata: ChopfObjectMeta
+    metadata: ObjectMeta
     spec: dict = None
 
 
@@ -54,7 +53,7 @@ def test_resource_repr_tolerates_plain_objects():
 
 
 def test_chopf_resources_have_readable_dunders():
-    widget = Widget(metadata=ChopfObjectMeta(name='w', namespace='ns'))
+    widget = Widget(metadata=ObjectMeta(name='w', namespace='ns'))
     assert str(widget) == 'tests.chopf/v1/Widget'
     assert repr(widget) == '<Object tests.chopf/v1/Widget ns/w>'
 

@@ -9,10 +9,11 @@ import enum
 from dataclasses import dataclass, field
 from typing import Annotated, Literal
 
+from lightkube.models.meta_v1 import ObjectMeta
 from lightkube.models.util_intstr import IntOrString
 
 from chopf import crd
-from chopf.resources import GenericStruct, ObjectMeta
+from chopf.resources import GenericStruct
 from chopf.resources.schema import get_schema
 
 

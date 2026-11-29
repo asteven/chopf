@@ -1,7 +1,5 @@
 from dataclasses import dataclass
 
-from lightkube.models import meta_v1
-
 from . import identity
 
 
@@ -26,16 +24,16 @@ NORMALIZED_METADATA_FIELDS = {
 def normalize_metadata(obj):
     """Give any resource usable defaults for commonly used ObjectMeta fields.
 
-    lightkube's built-in models decode absent collections as ``None``,
-    which forces operator authors to guard e.g. ``obj.metadata.annotations``
-    before every use. chopf's own :class:`ObjectMeta` already defaults these
-    fields via ``__post_init__``; this function applies the same sugar to
-    any resource, regardless of model class.
+    lightkube's models decode absent collections as ``None``, which forces
+    operator authors to guard e.g. ``obj.metadata.annotations`` before
+    every use. This function is applied to every object entering chopf —
+    via the informers (before objects reach stores, predicates and
+    reconcile handlers) and via the client's direct API calls — so
+    handlers never have to guard, regardless of model class.
 
     Note that the object no longer faithfully mirrors server state: the
     normalized fields are re-encoded as empty maps/lists on update. That
-    is benign — kubernetes treats empty maps as absent — and matches the
-    semantics chopf's ObjectMeta has always had.
+    is benign — kubernetes treats empty maps as absent.
     """
     metadata = getattr(obj, 'metadata', None)
     if metadata is None:
@@ -50,21 +48,6 @@ def normalize_metadata(obj):
         if getattr(metadata, field, None) is None:
             setattr(metadata, field, default_factory())
     return obj
-
-
-class ObjectMeta(meta_v1.ObjectMeta):
-    """ObjectMeta with usable defaults for commonly mutated nested structures.
-
-    Under lightkube v1 this is a plain msgspec.Struct subclass; msgspec
-    calls ``__post_init__`` (no arguments) on construction *and* on
-    decode/convert, so decoded objects get the same defaults.
-    """
-
-    def __post_init__(self):
-        # Set defaults for commonly used nested data structures.
-        for field, default_factory in NORMALIZED_METADATA_FIELDS.items():
-            if getattr(self, field) is None:
-                setattr(self, field, default_factory())
 
 
 class Resource:

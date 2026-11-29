@@ -1,7 +1,7 @@
 import msgspec
 from lightkube.resources.core_v1 import Pod
 
-from chopf.resources import ObjectMeta, normalize_metadata
+from chopf.resources import normalize_metadata
 
 
 def make_pod(raw: bytes | None = None) -> Pod:
@@ -65,13 +65,3 @@ def test_normalized_object_roundtrips_empty_maps():
     decoded = msgspec.json.decode(encoded, type=Pod)
     assert decoded.metadata.annotations == {}
     assert decoded.metadata.labels == {}
-
-
-def test_chopf_object_meta_uses_same_fields():
-    # chopf's own ObjectMeta sugar and normalize_metadata must not diverge.
-    metadata = ObjectMeta(name='foo')
-    assert metadata.annotations == {}
-    assert metadata.labels == {}
-    assert metadata.finalizers == []
-    assert metadata.ownerReferences == []
-    assert metadata.managedFields is None

@@ -3,8 +3,9 @@ from dataclasses import field
 from typing import Annotated
 
 from lightkube.models.core_v1 import PodTemplateSpec
+from lightkube.models.meta_v1 import ObjectMeta
 
-from chopf import ObjectMeta, crd
+from chopf import crd
 
 
 @crd.model

@@ -231,9 +231,9 @@ class Informer(Task):
     async def _process_event(self, event, obj):
         if callable(self.transformer):
             obj = self.transformer(obj)
-        # Give built-in lightkube resources the same ObjectMeta sugar that
-        # chopf's own ObjectMeta provides, before objects reach the store,
-        # predicates or reconcile handlers.
+        # Usable ObjectMeta defaults (empty maps/lists instead of None)
+        # before objects reach the store, predicates or reconcile
+        # handlers — handlers never have to guard.
         obj = normalize_metadata(obj)
         match event:
             case 'ADDED' | 'LISTED' | 'MODIFIED':

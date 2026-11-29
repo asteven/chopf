@@ -6,7 +6,6 @@ from .registry import (
 from .resources import (
     GenericStruct,
     GroupVersion,
-    ObjectMeta,
     PartialObjectMetadata,
     Resource,
     normalize_metadata,
@@ -15,7 +14,6 @@ from .resources import (
 __all__ = [
     'GenericStruct',
     'GroupVersion',
-    'ObjectMeta',
     'PartialObjectMetadata',
     'Resource',
     'crd',

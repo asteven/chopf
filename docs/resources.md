@@ -11,8 +11,9 @@ from dataclasses import field
 from typing import Annotated
 
 from lightkube.models.core_v1 import PodTemplateSpec
+from lightkube.models.meta_v1 import ObjectMeta
 
-from chopf import ObjectMeta, crd
+from chopf import crd
 
 
 @crd.model
@@ -48,11 +49,16 @@ Docstrings and `Annotated[..., 'description']` become the OpenAPI
 schema descriptions. lightkube models (like `PodTemplateSpec`) can be
 embedded directly.
 
-`chopf.ObjectMeta` is a lightkube `ObjectMeta` with usable defaults:
-`annotations`, `labels`, `finalizers` and `ownerReferences` default to
-empty maps/lists instead of `None`, so handlers never have to guard
-before mutating them. (The same normalization is applied to every
-object that passes through the runtime, whatever model class it has.)
+Use lightkube's plain `ObjectMeta` for the `metadata` field — custom
+resources behave exactly like built-in ones.
+
+Note the metadata convention: objects *entering* chopf — everything the
+informers and the client return — are normalized: `annotations`,
+`labels`, `finalizers` and `ownerReferences` are usable empty
+maps/lists instead of `None`, so handlers never have to guard before
+mutating them. Objects you *construct* follow lightkube's defaults:
+absent collections are `None` — pass them to the constructor
+(`ObjectMeta(name=..., labels={...})`) when you need them.
 
 Declaring the class registers it in the process-wide custom resource
 registry — importing the module is enough, no cluster needed.

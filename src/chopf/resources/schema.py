@@ -284,8 +284,8 @@ def _lightkube_component_names(root):
     """Possible $defs keys of lightkube-provided models reachable from root.
 
     msgspec names components ``cls.__name__`` and falls back to the
-    fully-qualified ``module.qualname`` on name collisions (e.g. chopf's
-    ObjectMeta vs lightkube's), so we cover both forms.
+    fully-qualified ``module.qualname`` on name collisions, so we cover
+    both forms.
     """
     names = set()
     seen = set()
