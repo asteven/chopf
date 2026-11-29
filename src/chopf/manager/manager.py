@@ -398,7 +398,12 @@ class Manager:
         return self.get_store(resource)
 
     def controller(self, resource, name=None):
-        """Decorator that creates and returns a controller builder."""
+        """Decorator that creates and returns a controller builder.
+
+        Controllers are keyed by resource at runtime, so there can only
+        be one controller per resource: registering a second one —
+        under any name — is a configuration error.
+        """
         _builders = self._builders['controller']
         self.register_resource(resource)
         if name is not None:
@@ -407,6 +412,13 @@ class Manager:
             key = resource
         builder = _builders.get(key, None)
         if builder is None:
+            for existing in _builders.values():
+                if identity.gvk(existing.resource) == identity.gvk(resource):
+                    raise exceptions.Error(
+                        f'a controller for {identity.gvk(resource)} is '
+                        f'already registered (name={existing.name!r}); '
+                        f'only one controller per resource is supported'
+                    )
             builder = ControllerBuilder(
                 self,
                 resource,

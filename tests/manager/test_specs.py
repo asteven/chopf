@@ -284,3 +284,19 @@ def test_conflicting_informer_configs_are_an_error(manager):
 
     with pytest.raises(exceptions.Error, match='conflicting informer'):
         manager._collect_informer_configs()
+
+
+def test_second_controller_for_same_resource_is_an_error(manager):
+    manager.controller(Pod)
+
+    with pytest.raises(exceptions.Error, match='only one controller'):
+        manager.controller(Pod, name='other')
+
+    # The other order, too: named first, then unnamed.
+    manager_two = manager_mod.Manager()
+    manager_two.controller(Pod, name='named')
+    with pytest.raises(exceptions.Error, match='only one controller'):
+        manager_two.controller(Pod)
+
+    # Asking for the same builder again is fine.
+    assert manager.controller(Pod) is manager.controller(Pod)
