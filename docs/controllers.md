@@ -118,7 +118,7 @@ Events are `chopf.CreateEvent(obj)`, `chopf.UpdateEvent(old, new)` and
 `chopf.DeleteEvent(obj)` — dataclasses, so `match` works as above.
 
 Set owner references with `chopf.set_controller_reference(owner, subject)`
-/ `chopf.set_owner_reference(...)`, also available as controller methods.
+/ `chopf.set_owner_reference(...)`.
 
 ## Predicates
 

@@ -144,19 +144,6 @@ class Controller(Task):
     def event_sources(self):
         return self._event_sources
 
-    def set_owner_reference(
-        self, owner, subject, block_owner_deletion=False, controller=False
-    ):
-        return set_owner_reference(
-            owner,
-            subject,
-            block_owner_deletion=block_owner_deletion,
-            controller=controller,
-        )
-
-    def set_controller_reference(self, owner, subject):
-        return set_controller_reference(owner, subject)
-
     def _add_event_source(self, resource, handler, **kwargs):
         # log.debug(f'_add_event_source {resource} {handler} {kwargs}')
         source = EventSource(

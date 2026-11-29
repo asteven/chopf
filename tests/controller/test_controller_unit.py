@@ -14,12 +14,11 @@ from collections import defaultdict
 
 import anyio
 import pytest
-from lightkube.models.meta_v1 import ObjectMeta, OwnerReference
+from lightkube.models.meta_v1 import ObjectMeta
 from lightkube.resources.core_v1 import Pod
 
 from chopf.controller import Controller, Request
 from chopf.exceptions import (
-    Error,
     ObjectNotFound,
     PermanentError,
     Requeue,
@@ -289,43 +288,3 @@ async def test_successful_reconcile_resets_the_backoff(base_controller):
     # The failure after the success observed a reset rate limiter:
     # its retry count is 0 again, not a continuation of the first failure.
     assert calls == [0, 0, 0, 0]
-
-
-@pytest.mark.anyio
-async def test_set_owner_reference_flags():
-    owner = Pod(metadata=ObjectMeta(name='owner', namespace='default', uid='uid'))
-    subject = Pod(metadata=ObjectMeta(name='child', namespace='default'))
-
-    controller = Controller(
-        async_client=object(),
-        sync_client=object(),
-        cache=DummyCache(),
-        resource=Pod,
-        reconcile=lambda c, r: None,
-    )
-
-    ref = controller.set_owner_reference(owner, subject, controller=True)
-    assert isinstance(ref, OwnerReference)
-    assert subject.metadata.ownerReferences[0].name == 'owner'
-
-
-@pytest.mark.anyio
-async def test_set_controller_reference_conflict():
-    owner = Pod(metadata=ObjectMeta(name='owner', namespace='default', uid='uid'))
-    subject = Pod(metadata=ObjectMeta(name='child', namespace='default'))
-    subject.metadata.ownerReferences = [
-        OwnerReference(
-            apiVersion='v1', kind='Pod', name='other', uid='1', controller=True
-        )
-    ]
-
-    controller = Controller(
-        async_client=object(),
-        sync_client=object(),
-        cache=DummyCache(),
-        resource=Pod,
-        reconcile=lambda c, r: None,
-    )
-
-    with pytest.raises(Error):
-        controller.set_controller_reference(owner, subject)
