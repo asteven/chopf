@@ -6,8 +6,6 @@ from collections.abc import Awaitable, Callable, Iterable, Sequence
 from typing import TYPE_CHECKING, Any
 
 import anyio
-from anyio import TASK_STATUS_IGNORED
-from anyio.abc import TaskGroup, TaskStatus
 from anyio.streams.memory import (
     MemoryObjectReceiveStream,
     MemoryObjectSendStream,
@@ -44,8 +42,6 @@ class EventSource(Task):
 
     def __post_init__(self) -> None:
         Task.__init__(self)
-        self._task_group: TaskGroup | None = None  # Main taskgroup
-        self._stop: anyio.Event = anyio.Event()
         self._informer_streams: dict[Any, Any] = {}
         self._streams: list[MemoryObjectSendStream[Any]] = []
         self._tx: MemoryObjectSendStream[Any] | None = None
@@ -107,41 +103,15 @@ class EventSource(Task):
         self._streams.append(stream)
         return stream
 
-    def stop(self) -> None:
-        if self._task_group:
-            self._task_group.cancel_scope.cancel()
-        self.reset_task()
-
-    async def __call__(
-        self, task_status: TaskStatus[None] = TASK_STATUS_IGNORED
-    ) -> None:
+    async def body(self, task_group, task_status) -> None:
         log.debug('starting %s', self)
+        self._tx, self._rx = anyio.create_memory_object_stream()
+        task_group.start_soon(self.event_stream_handler)
+        self._mark_started(task_status)
+        log.debug('started %s', self)
 
-        try:
-            self._tx, self._rx = anyio.create_memory_object_stream()
-            async with anyio.create_task_group() as tg:
-                self._task_group = tg
-                try:
-                    tg.start_soon(self.event_stream_handler)
-
-                    log.debug('started %s', self)
-                    # Inform any awaiters that we are ready.
-                    task_status.started()
-                    self._running.set()
-
-                    # Wait until told otherwise.
-                    await self._stop.wait()
-
-                except anyio.get_cancelled_exc_class():
-                    log.debug('canceled %s', self)
-                    raise
-
-                finally:
-                    log.debug('stopping %s', self)
-                    # Close all the clones of our inbound stream that we
-                    # handed out.
-                    for stream in self._streams:
-                        stream.close()
-
-        finally:
-            log.debug('stopped %s', self)
+    async def cleanup(self) -> None:
+        # Close all the clones of our inbound stream that we handed out.
+        for stream in self._streams:
+            stream.close()
+        log.debug('stopped %s', self)

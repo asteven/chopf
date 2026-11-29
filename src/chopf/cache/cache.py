@@ -2,8 +2,6 @@ import copy
 import logging
 
 import anyio
-from anyio import TASK_STATUS_IGNORED
-from anyio.abc import TaskStatus
 
 from ..exceptions import ObjectNotFound
 from ..membership import InformerRef, plan_informers, ref_for
@@ -35,8 +33,6 @@ class Cache(Task):
         self._namespaces = set()
         self._resources = set()
 
-        self._task_group = None  # Main taskgroup
-        self._stop = anyio.Event()
         self._synced = anyio.Event()
         # Store registry; the manager's import-time registry is adopted
         # when given (indexers registered before the cache exists).
@@ -202,37 +198,10 @@ class Cache(Task):
                 self.add_informer(informer)
         return informer
 
-    def stop(self):
-        log.debug('stop %r', self)
-        if self._task_group:
-            self._task_group.cancel_scope.cancel()
-
-    async def __call__(self, task_status: TaskStatus[None] = TASK_STATUS_IGNORED):
+    async def body(self, task_group, task_status):
         log.debug('starting %r', self)
-
-        try:
-            async with anyio.create_task_group() as tg:
-                self._task_group = tg
-
-                try:
-                    log.info('started %s', self)
-
-                    # Inform any awaiters that we are ready.
-                    self._running.set()
-                    task_status.started()
-
-                    # Wait until told otherwise.
-                    await self._stop.wait()
-
-                except anyio.get_cancelled_exc_class():
-                    log.debug('canceled %s', self)
-                    raise
-
-                finally:
-                    log.debug('stopping %s', self)
-
-        finally:
-            log.info('stopped %s', self)
+        self._mark_started(task_status)
+        log.info('started %s', self)
 
     async def get(self, resource, namespace=None, name=None):
         """Get from cache"""

@@ -1,6 +1,4 @@
 import anyio
-from anyio import TASK_STATUS_IGNORED
-from anyio.abc import TaskStatus
 
 from ..tasks import Task
 from .limiters import (
@@ -44,7 +42,6 @@ class Workqueue(Task):
         self._processing = {}
         self._dirty = {}
         self._condition = anyio.Condition()
-        self._stop = anyio.Event()
 
     def __len__(self):
         return len(self._queue)
@@ -153,23 +150,9 @@ class Workqueue(Task):
     async def num_requeues(self, item):
         return self._rate_limiter.count(item)
 
-    def stop(self):
-        if self._task_group:
-            self._task_group.cancel_scope.cancel()
-        self.reset_task()
-
-    async def __call__(self, task_status: TaskStatus[None] = TASK_STATUS_IGNORED):
-        async with anyio.create_task_group() as tg:
-            self._task_group = tg
-
-            # Add any buffered items.
-            while self._buffer:
-                item = self._buffer.pop()
-                await self._add(item)
-
-            # Inform any awaiters that we are ready.
-            task_status.started()
-            self._running.set()
-
-            # Wait until told otherwise.
-            await self._stop.wait()
+    async def body(self, task_group, task_status):
+        # Add any buffered items.
+        while self._buffer:
+            item = self._buffer.pop()
+            await self._add(item)
+        self._mark_started(task_status)

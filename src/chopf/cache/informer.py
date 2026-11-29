@@ -6,8 +6,6 @@ import typing
 import anyio
 import httpx2
 import lightkube
-from anyio import TASK_STATUS_IGNORED
-from anyio.abc import TaskStatus
 from lightkube.core import resource as lkr
 
 from ..observer import Observer
@@ -56,8 +54,6 @@ class Informer(Task):
         super().__init__()
         if self.observer is None:
             self.observer = Observer()
-        self._task_group = None  # Main taskgroup
-        self._stop = anyio.Event()
         self._streams = {}
 
     def __hash__(self):
@@ -252,37 +248,14 @@ class Informer(Task):
                 )
         self.observer.on_watch_event(identity.gvk(self.resource), event)
 
-    def stop(self):
-        if self._task_group:
-            self._task_group.cancel_scope.cancel()
-        self.reset_task()
-
-    async def __call__(self, task_status: TaskStatus[None] = TASK_STATUS_IGNORED):
+    async def body(self, task_group, task_status):
         log.debug('starting %s', self)
+        task_group.start_soon(self._listwatch)
+        # Report started only after the initial list has populated the
+        # store: _listwatch sets _running once the list is done.
+        await self.running
+        self._mark_started(task_status)
+        log.info('started %s', self)
 
-        try:
-            async with anyio.create_task_group() as tg:
-                self._task_group = tg
-
-                try:
-                    tg.start_soon(self._listwatch)
-
-                    await self
-                    log.info('started %s', self)
-                    # Inform any awaiters that we are ready.
-                    task_status.started()
-                    self._running.set()
-
-                    # Wait until told otherwise.
-                    await self._stop.wait()
-
-                except anyio.get_cancelled_exc_class():
-                    log.debug('canceled %s', self)
-                    raise
-
-                finally:
-                    log.debug('stopping %s', self)
-                    self.purge_streams()
-
-        finally:
-            log.info('stopped %s', self)
+    async def cleanup(self):
+        self.purge_streams()

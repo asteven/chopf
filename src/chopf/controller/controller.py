@@ -115,8 +115,6 @@ class Controller(Task):
         self.wait_for_cache = wait_for_cache
         self.observer = observer or Observer()
 
-        self._task_group = None  # Main taskgroup
-        self._stop = anyio.Event()
         self._event_sources = []
         self.queue = Workqueue()
         self.lock = anyio.Lock()
@@ -293,12 +291,6 @@ class Controller(Task):
             if self.queue.idle:
                 return
 
-    def stop(self):
-        if self._task_group:
-            log.debug('stop %r', self)
-            self._task_group.cancel_scope.cancel()
-        self.reset_task()
-
     async def _run_tasks(self):
         if self.tasks:
             async with anyio.create_task_group() as tg:
@@ -314,51 +306,31 @@ class Controller(Task):
                             ),
                         )
 
-    async def __call__(self, task_status: TaskStatus[None] = TASK_STATUS_IGNORED):
+    async def body(self, task_group, task_status):
         log.debug('starting %s', self)
 
-        try:
-            async with anyio.create_task_group() as tg:
-                self._task_group = tg
+        for source in self._event_sources:
+            await task_group.start(source)
+            for informer in self.cache.get_informers_by(resource=source.resource):
+                if not informer.has_stream(key=source):
+                    informer.add_stream(source.stream, key=source)
 
-                try:
-                    for source in self._event_sources:
-                        await tg.start(source)
-                        for informer in self.cache.get_informers_by(
-                            resource=source.resource
-                        ):
-                            if not informer.has_stream(key=source):
-                                informer.add_stream(source.stream, key=source)
+        log.info('started %s', self)
+        self._mark_started(task_status)
 
-                    # log.debug('started %s', self)
-                    log.info('started %s', self)
-                    # Inform any awaiters that we are ready.
-                    task_status.started()
-                    self._running.set()
+        await task_group.start(self.queue)
 
-                    await tg.start(self.queue)
+        if self.wait_for_cache:
+            await self.cache.synced
 
-                    if self.wait_for_cache:
-                        await self.cache.synced
+        if self.startup is not None:
+            await task_group.start(self._startup)
 
-                    if self.startup is not None:
-                        await tg.start(self._startup)
+        task_group.start_soon(self._run_tasks)
+        task_group.start_soon(self._run_reconcilers)
 
-                    tg.start_soon(self._run_tasks)
-                    tg.start_soon(self._run_reconcilers)
-
-                    # Wait until told otherwise.
-                    await self._stop.wait()
-
-                except anyio.get_cancelled_exc_class():
-                    log.debug('canceled %s', self)
-                    raise
-
-                finally:
-                    log.debug('stopping %s', self)
-                    if self.shutdown is not None:
-                        with CancelScope(shield=True):
-                            await tg.start(self._shutdown)
-
-        finally:
-            log.info('stopped %s', self)
+    async def cleanup(self):
+        if self.shutdown is not None:
+            with CancelScope(shield=True):
+                await self._task_group.start(self._shutdown)
+        log.info('stopped %s', self)

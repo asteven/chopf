@@ -44,7 +44,6 @@ class StreamReceiver(Task):
         self.handler = handler
         self._tx = None
         self._rx = None
-        self._cancel_scope = None
         self._streams = []
 
     def __hash__(self):
@@ -65,36 +64,18 @@ class StreamReceiver(Task):
         self._streams.append(stream)
         return stream
 
-    def stop(self):
-        if self._cancel_scope:
-            log.debug('stop %s', self)
-            self._cancel_scope.cancel()
-        self.reset_task()
-
-    async def __call__(self, task_status: TaskStatus[None] = TASK_STATUS_IGNORED):
+    async def body(self, task_group, task_status):
         log.debug('starting %s', self)
+        self._tx, self._rx = anyio.create_memory_object_stream()
+        task_group.start_soon(self.handler, self._rx)
+        self._mark_started(task_status)
+        log.debug('started %s', self)
 
-        try:
-            self._tx, self._rx = anyio.create_memory_object_stream()
-            with CancelScope() as self._cancel_scope:
-                try:
-                    log.debug('started %s', self)
-                    task_status.started()
-                    self._running.set()
-                    await self.handler(self._rx)
-
-                except anyio.get_cancelled_exc_class():
-                    log.debug('canceled %s', self)
-                    raise
-
-                finally:
-                    log.debug('stopping %s', self)
-                    # Close all the clones of our inbound stream that we
-                    # handed out.
-                    for stream in self._streams:
-                        stream.close()
-        finally:
-            log.debug('stopped %s', self)
+    async def cleanup(self):
+        # Close all the clones of our inbound stream that we handed out.
+        for stream in self._streams:
+            stream.close()
+        log.debug('stopped %s', self)
 
 
 class Manager:

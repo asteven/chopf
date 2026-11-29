@@ -1,16 +1,36 @@
 import anyio
-from anyio import TASK_STATUS_IGNORED, get_cancelled_exc_class
+from anyio import TASK_STATUS_IGNORED
 from anyio.abc import TaskStatus
 
 
 class Task:
-    """A task that can be awaited independent of a TaskGroup."""
+    """A task with a managed lifecycle, running inside its own task group.
+
+    The lifecycle is implemented once, here:
+
+    - ``__call__`` creates a task group, runs the subclass' ``body`` hook,
+      then waits until the task is stopped (``stop()`` cancels the task
+      group, so structured concurrency takes care of the subtasks).
+    - ``cleanup`` runs on the way out — on stop(), on cancellation and on
+      errors. Wrap it in ``CancelScope(shield=True)`` if it must not be
+      interrupted.
+    - Running state is always accurate: ``is_running`` is cleared when
+      the task exits, however it exits.
+
+    Subclasses implement hooks instead of rewriting the lifecycle:
+
+    - ``body(task_group, task_status)``: start subtasks, wire resources,
+      then call ``self._mark_started(task_status)`` at the point the task
+      should be considered started (anyio's convention: the callee
+      controls when ``started()`` fires) and return.
+    - ``cleanup()``: undo what ``body`` did. Default: nothing.
+
+    A task can be restarted after it stopped: fresh events are created on
+    every ``__call__``.
+    """
 
     def __init__(self):
-        self._running = anyio.Event()
-        self._stop = anyio.Event()
-
-    def reset_task(self):
+        self._task_group = None
         self._running = anyio.Event()
         self._stop = anyio.Event()
 
@@ -25,47 +45,44 @@ class Task:
     def __await__(self):
         return self._running.wait().__await__()
 
-    async def __call__(self, task_status: TaskStatus[None] = TASK_STATUS_IGNORED):
+    def _mark_started(self, task_status: TaskStatus[None]):
+        """Report the task as started (to task_group.start()) and running."""
+        task_status.started()
+        self._running.set()
+
+    async def body(self, task_group, task_status: TaskStatus[None]):
+        """Subclass hook: set up the task, then call _mark_started()."""
         raise NotImplementedError()
 
-    def stop(self):
-        raise NotImplementedError()
-
-
-class ExampleTask(Task):
-    def __init__(self):
-        super().__init__()
-
-    async def __call__(self, task_status: TaskStatus[None] = TASK_STATUS_IGNORED):
-        print(f'{self} is starting')
-        try:
-            print(f'{self} is running')
-
-            # Inform any awaiters that we are ready.
-            task_status.started()
-            self._running.set()
-
-            # Wait until told otherwise.
-            await self._stop.wait()
-
-        except get_cancelled_exc_class():  # noqa: TRY203 - template for cleanup
-            # (perform cleanup)
-            # Async cleanup work has to be done in a shielded cancel scope.
-            # e.g.
-            # with CancelScope(shield=True):
-            #     await some_cleanup_function()
-
-            # Always reraise the cancellation exception!
-            raise
-        finally:
-            print(f'{self} is stopping')
+    async def cleanup(self):
+        """Subclass hook: runs on shutdown, also after cancellation."""
 
     def stop(self):
-        # Cancel the task group.
-        if self._task_group:
+        """Stop the task by cancelling its task group.
+
+        The running state is cleared synchronously: callers check
+        is_running to decide whether to (re)start the task, and cannot
+        wait for the cancellation to propagate.
+        """
+        if self._task_group is not None:
             self._task_group.cancel_scope.cancel()
-        # Or alterntatively set the stop event.
-        # self._stop.set()
+        self._running = anyio.Event()
 
-        # As anyio events can not be re-used we have to re-create them.
-        self.reset_task()
+    async def __call__(self, task_status: TaskStatus[None] = TASK_STATUS_IGNORED):
+        # Fresh events: anyio events are single-use and the task may be
+        # restarted after it stopped.
+        self._running = anyio.Event()
+        self._stop = anyio.Event()
+        try:
+            async with anyio.create_task_group() as tg:
+                self._task_group = tg
+                try:
+                    await self.body(tg, task_status)
+                    # Wait until told otherwise.
+                    await self._stop.wait()
+                finally:
+                    await self.cleanup()
+        finally:
+            self._task_group = None
+            # Clear the running state: the task has exited.
+            self._running = anyio.Event()
