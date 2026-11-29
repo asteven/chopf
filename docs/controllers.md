@@ -13,10 +13,7 @@ podctl = chopf.controller(Pod)
 
 @podctl.reconcile()
 async def reconcile(client: chopf.Client, request: chopf.Request):
-    try:
-        pod = await client.get(request)
-    except chopf.ObjectNotFound:
-        return  # gone from the cache; nothing to do
+    pod = await client.get(request)
     print(f'reconciling {pod.metadata.name}')
 ```
 
@@ -59,7 +56,7 @@ async def reconcile(client, request): ...
 
 | Raise | Effect |
 |---|---|
-| `chopf.ObjectNotFound` | request dropped (the object is gone; requeuing is pointless). Also raised by `client.get()` |
+| `chopf.ObjectNotFound` | request dropped (the object is gone; requeuing is pointless). Raised by `client.get()` — you normally let it propagate |
 | `chopf.PermanentError` | request dropped (this reconcile will never succeed) |
 | `chopf.TemporaryError(delay=10)` | requeued after `delay` seconds |
 | `chopf.Requeue(after=None)` | requeued, immediately or after `after` seconds |
@@ -68,6 +65,25 @@ async def reconcile(client, request): ...
 A `409 Conflict` from the API server (stale cached view) is treated as
 an expected transient and requeued with rate limiting, not logged as an
 error.
+
+Catch `ObjectNotFound` yourself only if you want to *react* to the
+object being gone — e.g. clean up external state that isn't garbage
+collected via owner references:
+
+```python
+@podctl.reconcile()
+async def reconcile(client, request):
+    try:
+        pod = await client.get(request)
+    except chopf.ObjectNotFound:
+        await cleanup_external_state(request)
+        return
+    ...
+```
+
+Note the difference in telemetry: an uncaught `ObjectNotFound` is
+observed with reconcile outcome `not_found`, while catching it and
+returning counts as `success`.
 
 ## The client
 
