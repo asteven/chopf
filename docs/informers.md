@@ -89,7 +89,12 @@ all_pods = pod_informer.store.list()
 in_default = pod_informer.get_index('namespace')['default']
 ```
 
-Store objects are shared — treat them as read-only.
+Objects obtained directly — from indexes, stores, or event handlers —
+are shared, read-only state. Never mutate them: besides corrupting the
+store for other consumers, mutating a field an index is built on
+silently breaks the index. If you need a mutable object, get it through
+the [client](./controllers.md#the-client) (which returns copies) or
+copy it yourself.
 
 ## Complete examples
 

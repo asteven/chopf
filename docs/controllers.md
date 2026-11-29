@@ -149,8 +149,14 @@ def by_ip(obj):
 running = podctl.get_index('namespace')['default']
 ```
 
-A `namespace` index is built in. Store objects are shared — treat them
-as read-only (the client returns copies; index lookups do not).
+A `namespace` index is built in.
+
+> Objects obtained directly — from indexes, stores, or event handlers —
+> are shared, read-only state. Never mutate them: besides corrupting
+> the store for other consumers, mutating a field an index is built on
+> silently breaks the index. The client's `get()`/`list()` return
+> copies you may mutate; if you need to mutate anything else, copy it
+> yourself.
 
 ## Startup, shutdown, background tasks
 
