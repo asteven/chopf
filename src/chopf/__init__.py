@@ -21,11 +21,6 @@ run = manager.run
 # Easy access to builder decorators.
 controller = manager.controller
 informer = manager.informer
-store = manager.store
-
-
-def get_store(resource):
-    return manager.get_store(resource)
 
 
 def get_index(resource, index_name):

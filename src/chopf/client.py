@@ -76,37 +76,6 @@ class Client:
         raise NotImplementedError()
 
 
-#    def _create_event(self, obj, type='Normal', reason='Updated', message=None):
-#        now = datetime.datetime.now(datetime.timezone.utc)
-#        obj_ref = ObjectReference(
-#            apiVersion=obj.apiVersion,
-#            kind=obj.kind,
-#            name=obj.metadata.name,
-#            namespace=obj.metadata.namespace,
-#            resourceVersion=obj.metadata.resourceVersion,
-#            uid=obj.metadata.uid,
-#        )
-#        _event = Event(
-#            metadata=ObjectMeta(
-#               namespace=obj.metadata.namespace,
-#               generateName='todo-event-name-prefix',
-#            ),
-#            action='Action?',
-#            type=type,
-#            reason=reason,
-#            message=message,
-#            reportingComponent='todo-reporting_component',
-#            reportingInstance='todo-reporting_instance',
-#            # used in the "From" column in `kubectl describe`.
-#            source=EventSource(component='todo-reporting_component', host='todo-controller-host'),
-#            involvedObject=obj_ref,
-#            firstTimestamp=now,  # seen in `kubectl describe ...`
-#            lastTimestamp=now,  # seen in `kubectl get events`
-#            eventTime=now,
-#        )
-#        return _event
-
-
 class AsyncClient(Client):
     """Async end user interface to client and cache."""
 
@@ -241,14 +210,6 @@ class AsyncClient(Client):
         )
 
 
-#    async def event(self, resource, type='Normal', reason='Updated', message=None):
-#        resource = get_resource(resource)
-#        event = self._create_event(resource, type=type, reason=reason, message=message)
-#        return await self._observed(
-#            'create', Event, lambda: self.api_client.create(event)
-#        )
-
-
 def _sync_method(name):
     """Build a blocking wrapper around an AsyncClient method."""
 
@@ -277,6 +238,5 @@ class SyncClient:
         return f'<SyncClient wrapping {self._async_client!r}>'
 
 
-# for _name in ('get', 'list', 'create', 'update', 'patch', 'delete', 'event'):
 for _name in ('get', 'list', 'create', 'update', 'patch', 'delete'):
     setattr(SyncClient, _name, _sync_method(_name))

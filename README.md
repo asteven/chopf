@@ -5,20 +5,20 @@ A kubernetes controller runtime for python.
 
 ## Example
 
-The codebase includes an [example controller](./src/chopf/examples/chaospod/) which is modeled after the
+The codebase includes an [example controller](./examples/chaospod/) which is modeled after the
 [ChaosPod example in the golang controller-runtime](https://github.com/kubernetes-sigs/controller-runtime/tree/main/examples/crd).
 
 Generate the ChaosPod custom resource definition and add it to kubernetes:
 
 ```
-uv run chopf crd --modules chopf.examples.chaospod > chaospod-crd.yaml
+uv run chopf crd --modules examples.chaospod > chaospod-crd.yaml
 kubectl apply -f chaospod-crd.yaml
 ```
 
 Run the controller:
 
 ```
-uv run chopf run --modules chopf.examples.chaospod
+uv run chopf run --modules examples.chaospod
 ```
 
 Create a ChaosPod resource:

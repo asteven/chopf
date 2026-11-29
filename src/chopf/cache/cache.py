@@ -5,7 +5,7 @@ import anyio
 from anyio import TASK_STATUS_IGNORED
 from anyio.abc import TaskStatus
 
-from ..exceptions import Error, ObjectNotFound
+from ..exceptions import ObjectNotFound
 from ..membership import InformerRef, plan_informers, ref_for
 from ..observer import Observer
 from ..resources import PartialObjectMetadata, identity
@@ -28,22 +28,16 @@ ALL_NAMESPACES = {'*'}
 
 
 class Cache(Task):
-    # def __init__(self, api_client, all_namespaces=False,
-    #        namespaces=None, resources=None):
     def __init__(self, api_client, stores=None):
         super().__init__()
         self.api_client = api_client
-        # self._all_namespaces = all_namespaces
         self._all_namespaces = False
-        # self._namespaces = namespaces or set()
         self._namespaces = set()
-        # self._resources = resources or set()
         self._resources = set()
 
         self._task_group = None  # Main taskgroup
         self._stop = anyio.Event()
         self._synced = anyio.Event()
-        self._registered_resources = set()
         # Store registry; the manager's import-time registry is adopted
         # when given (indexers registered before the cache exists).
         self._stores = stores if stores is not None else {}
@@ -161,15 +155,7 @@ class Cache(Task):
         # Forget about the informer.
         self._informers.remove(informer)
 
-    def register_resource(self, resource):
-        self._registered_resources.add(resource)
-        if resource not in self._resources:
-            # Should never happen.
-            raise Error(f'resource registered from unknown source: {resource}')
-        self._resources.add(resource)
-
     def get_store(self, resource):
-        # self.register_resource(resource)
         try:
             store = self._stores[resource]
         except KeyError:

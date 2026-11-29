@@ -20,9 +20,6 @@ from ..observer import Observer
 from ..resources import custom_resource_registry, identity
 from ..tasks import Task
 from .builders import ControllerBuilder, InformerBuilder
-
-# Re-enable together with the LeaseController startup below.
-from .controllers import LeaseController  # noqa: F401
 from .system import InternalRuntime
 
 log = logging.getLogger(__name__)
@@ -202,7 +199,9 @@ class Manager:
 
     def stop(self):
         log.debug('stop %r', self)
-        self._stop.set()
+        self._exit.set()
+        if self._stop is not None:
+            self._stop.set()
         if self._task_group:
             self._task_group.cancel_scope.cancel()
         self.is_active = False
@@ -234,7 +233,6 @@ class Manager:
                 for stream_receiver in stream_receivers:
                     if not stream_receiver.is_running:
                         await self._task_group.start(stream_receiver)
-                        # self._task_group.start_soon(stream_receiver)
                 for informer in self.cache.get_informers_by(resource=resource):
                     for stream_receiver in stream_receivers:
                         if not informer.has_stream(key=stream_receiver):
@@ -250,12 +248,6 @@ class Manager:
             if resource in self._active_resources:
                 if not controller.is_running:
                     await self._task_group.start(controller)
-                #    #self._task_group.start_soon(controller)
-
-                # for source in controller.event_sources:
-                #    for informer in self.cache.get_informers_by(resource=source.resource):
-                #        if not informer.has_stream(key=source):
-                #            informer.add_stream(source.stream, key=source)
             else:
                 controller.stop()
 
@@ -341,6 +333,9 @@ class Manager:
     async def __call__(
         self, all_namespaces=False, namespaces=None, setup_signal_handler=False
     ):
+        # Fresh exit event: anyio events are single-use, and the manager
+        # may be run again after stop().
+        self._exit = anyio.Event()
         self._setup_runtime()
         self.all_namespaces = all_namespaces
         if not self.all_namespaces:

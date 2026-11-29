@@ -111,13 +111,10 @@ class Informer(Task):
             stream = self._streams[key]
             await stream.send(event)
         except (anyio.ClosedResourceError, anyio.BrokenResourceError):
-            # log.exception(e)
-            # log.debug(f'key: {key}, stream: {stream} ')
             self.remove_stream(key)
 
     async def _dispatch(self, event_name, *args, **kwargs):
         """Create an event and dispatch it to all our streams."""
-        # print(f'_dispatch: {event_name} {args}')
         if len(self._streams) > 0:
             event = _create_event(event_name, args, kwargs)
 
@@ -139,11 +136,6 @@ class Informer(Task):
     async def _delete(self, obj):
         self.store.delete(obj)
         await self._dispatch('delete', obj)
-
-    async def _error(self, obj):
-        # TODO: probably not used/needed -> remove.
-        print(f'ERROR event handler called with: {obj}')
-        await self._dispatch('error', obj)
 
     async def _list(self):
         log.debug('start listing %s/%s', self.api_version, self.kind)
@@ -176,8 +168,6 @@ class Informer(Task):
             self.resource_version,
         )
 
-        # TODO: instead of True, use a cache-resync flag here that can be
-        #       toggled on/off from the outside.
         while True:
             try:
                 # TODO: add support for timeout
@@ -228,21 +218,12 @@ class Informer(Task):
                 )
                 log.error(e)
                 await anyio.sleep(3)
-                # print(e.status)
-                # print(e.request)
-                # print(e.response)
             except httpx2.HTTPStatusError as e:
                 log.error(
                     f'HTTP error while listing/watching {self.api_version}/{self.kind}'
                 )
                 log.error(e)
                 await anyio.sleep(3)
-                # raise HttpError(
-                #    e.request.method,
-                #    e.request.url,
-                #    e.response.status_code,
-                #    message=f'HTTP error while listing/watching {self.api_version}/{self.kind}'
-                # ) from e
             except Exception as e:  # noqa: BLE001
                 # Workaround https://github.com/gtsystem/lightkube/issues/108
                 log.error(
@@ -252,7 +233,6 @@ class Informer(Task):
                 await anyio.sleep(3)
 
     async def _process_event(self, event, obj):
-        # print(f'_process_event: {event} {obj}')
         if callable(self.transformer):
             obj = self.transformer(obj)
         # Give built-in lightkube resources the same ObjectMeta sugar that
@@ -265,9 +245,12 @@ class Informer(Task):
             case 'DELETED':
                 await self._delete(obj)
             case 'ERROR':
-                await self._error(obj)
+                # The API server signals a watch error (e.g. resource version
+                # too old); the watch loop will re-list and resync.
+                log.warning(
+                    'watch error for %s/%s: %s', self.api_version, self.kind, obj
+                )
         self.observer.on_watch_event(identity.gvk(self.resource), event)
-        # self.resource_version = obj.metadata.resourceVersion
 
     def stop(self):
         if self._task_group:

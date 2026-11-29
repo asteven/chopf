@@ -12,14 +12,13 @@ from .limiters import (
 
 
 class Queue:
+    """An ordered set: FIFO, duplicates are ignored."""
+
     def __init__(self):
         self._items = {}
 
-    def touch(self, item):
-        self._items[item] = self._items[item] + 1
-
     def push(self, item):
-        self._items[item] = 0
+        self._items[item] = None
 
     def pop(self):
         k = next(iter(self._items))
@@ -46,14 +45,6 @@ class Workqueue(Task):
         self._dirty = {}
         self._condition = anyio.Condition()
         self._stop = anyio.Event()
-
-    def _print_statistics(self):
-        print('workqueue statistics')
-        print(f'    queued:     {self._queue._items}')
-        print(f'    delayed:    {self._delayed}')
-        print(f'    processing: {self._processing}')
-        print(f'    dirty:      {self._dirty}')
-        print()
 
     def __len__(self):
         return len(self._queue)
@@ -98,17 +89,10 @@ class Workqueue(Task):
     async def _add(self, item):
         """Add marks item as needing processing."""
         async with self._condition:
-            if item in self._dirty:
-                # The same item is added again before it is processed.
-                # call the touch function for queues who care about it
-                # to e.g. reset its priority
-                if item not in self._processing:
-                    self._queue.touch(item)
-            else:
+            if item not in self._dirty:
                 self._dirty[item] = None
                 if item not in self._processing:
                     self._queue.push(item)
-                    ##self._condition.notify_all()
                     self._condition.notify()
 
     async def add(self, item):
@@ -128,7 +112,6 @@ class Workqueue(Task):
             item = self._queue.pop()
             self._processing[item] = None
             del self._dirty[item]
-            # self._print_statistics()
             return item
 
     async def done(self, item):
@@ -169,14 +152,6 @@ class Workqueue(Task):
 
     async def num_requeues(self, item):
         return self._rate_limiter.count(item)
-
-    def shutdown(self):
-        # needed?
-        pass
-
-    def shutdown_with_drain(self):
-        # needed?
-        pass
 
     def stop(self):
         if self._task_group:

@@ -1,7 +1,7 @@
 """Characterization tests for the builder -> spec -> materialization pipeline.
 
 Seam under test: the decorator API used at import time
-(``chopf.controller()``, ``chopf.informer()``, ``chopf.store()``) and the
+(``chopf.controller()``, ``chopf.informer()``) and the
 frozen spec objects the manager materializes runtime components from.
 """
 

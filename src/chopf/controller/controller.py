@@ -276,13 +276,6 @@ class Controller(Task):
                 for num in range(self.concurrent_reconciles):
                     tg.start_soon(self._reconciler, num)
 
-    async def _show_queue(self):
-        while True:
-            print(
-                f'{self.queue}: dirty: {self.queue._dirty}, processing: {self.queue._processing}, queue: {self.queue._queue._items}'
-            )
-            await anyio.sleep(5)
-
     async def wait_idle(self, settle=0.05):
         """Wait until the work queue has drained: nothing queued, nothing
         being processed.
@@ -329,8 +322,6 @@ class Controller(Task):
                 self._task_group = tg
 
                 try:
-                    ##tg.start_soon(self._show_queue)
-
                     for source in self._event_sources:
                         await tg.start(source)
                         for informer in self.cache.get_informers_by(
