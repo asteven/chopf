@@ -66,12 +66,13 @@ registry — importing the module is enough, no cluster needed.
 ## Generating CRDs
 
 ```
-chopf crd --modules my.operator > crds.yaml
-kubectl apply -f crds.yaml
+chopf manifests --modules my.operator
+kubectl apply -k config
 ```
 
 This imports the given modules (registration happens at import time)
-and prints the CRDs for all registered resources as YAML.
+and writes the CRDs for all registered resources to `config/crd.yaml`.
+See [chopf manifests](./cli.md#chopf-manifests).
 
 A resource with a `status` class attribute declared via
 `crd.subresource` gets the status subresource enabled, and the client's
@@ -99,9 +100,10 @@ chopf.resource_rbac(ChaosPod, subresources='status', verbs='get;update;patch')
 Generate the roles:
 
 ```
-chopf rbac --modules my.operator > rbac.yaml
-kubectl apply -f rbac.yaml
+chopf manifests --modules my.operator
+kubectl apply -k config
 ```
 
-Like `chopf crd`, this works purely from import-time registration and
-needs no cluster access.
+The roles are written to `config/rbac/role.yaml`, together with the
+service account and its binding. This works purely from import-time
+registration and needs no cluster access.

@@ -37,26 +37,68 @@ membership is continuously reconciled with the cluster: namespaces that
 enables leader election: run any number of replicas, only one
 reconciles. See [High availability](./embedding.md#high-availability).
 
-## chopf crd
+## chopf manifests
 
-Print the CRDs for all custom resources registered in the given
-modules (see [Custom resources](./resources.md)):
-
-```
-chopf crd --modules my.operator > crds.yaml
-```
-
-Needs no cluster access.
-
-## chopf rbac
-
-Print the RBAC roles collected from the given modules — the minimal
-`get;list;watch` permissions registered automatically for every used
-resource, plus everything declared with `chopf.rbac` /
-`chopf.resource_rbac`:
+Generate the full, flat manifest tree for an operator (default:
+`./config`, override with `--output-dir`):
 
 ```
-chopf rbac --modules my.operator > rbac.yaml
+chopf manifests --modules my.operator
 ```
 
-Needs no cluster access.
+produces:
+
+```
+config
+├── crd.yaml                  # all registered CRDs
+├── deployment.yaml           # apps/v1 Deployment running `chopf run`
+├── kustomization.yaml        # scaffolded once, then owned by you
+└── rbac
+    ├── role.yaml             # RBAC roles collected from the modules
+    ├── role_binding.yaml     # binds the ClusterRole to the service account
+    └── service_account.yaml
+```
+
+All files except `kustomization.yaml` are pure-generated from the
+operator name plus the loaded code: they are overwritten on every run
+and marked with a do-not-edit header. Customization happens in
+`kustomization.yaml` and overlays outside this tree — e.g. the service
+account deliberately has no namespace, so kustomize's `namespace:`
+field decides where the operator is deployed.
+
+### The operator name
+
+Every generated resource name is anchored on the operator name —
+roles are named `<name>-manager-role` (plus
+`<name>-manager-role-<namespace>` for rules declared with an explicit
+namespace). Resolution order:
+
+1. `--name NAME`
+2. `name` in the `[tool.chopf]` section of `pyproject.toml`
+3. `name` in the `[project]` section of `pyproject.toml`, sanitized
+   (PEP 508 names allow characters that are invalid in Kubernetes
+   names: `my_operator` becomes `my-operator`)
+
+If none is available the command fails with an error.
+
+### The deployment image
+
+Resolved in the same spirit as the name:
+
+1. `--image IMAGE`
+2. `image` in the `[tool.chopf]` section of `pyproject.toml`
+3. Derived from `[project.urls] Repository` for the common forges
+   (github.com becomes `ghcr.io/<owner>/<repo>`, gitlab.com becomes
+   `registry.gitlab.com/<group>/<project>`)
+4. `<name>:latest` — a placeholder to override via kustomize `images:`
+
+`[tool.chopf]` in `pyproject.toml` carries the generation-time
+settings and feature switches:
+
+```toml
+[tool.chopf]
+name = "my-operator"        # optional, defaults to [project] name
+image = "ghcr.io/acme/my-operator"  # optional, see resolution above
+leader-election = true      # default; false drops the Lease rules and
+                            # the --leader-election-id container arg
+```

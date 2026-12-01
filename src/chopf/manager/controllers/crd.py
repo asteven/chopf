@@ -8,9 +8,9 @@ from ...builder import resource_rbac
 from ...controller import Controller
 
 # RBAC for the internal controllers is registered at import time: the
-# `chopf rbac` command only considers import-time side effects, anything
-# registered at manager start time would be missing from the generated
-# roles.
+# `chopf manifests` command only considers import-time side effects,
+# anything registered at manager start time would be missing from the
+# generated roles.
 resource_rbac(CustomResourceDefinition, verbs='get;list;watch')
 
 

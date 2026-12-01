@@ -81,7 +81,7 @@ second.
 
 Leader election needs `get;list;watch;create;update` on `leases`
 (`coordination.k8s.io`) in the manager's namespace — included in the
-generated RBAC (`chopf rbac`) automatically.
+generated RBAC (`chopf manifests`) automatically.
 
 ## Runtime control
 

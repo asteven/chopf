@@ -58,7 +58,7 @@ and the API is organized around three seams:
 
 Registration is declarative and happens at **import time**: decorators
 collect frozen *specs* and never touch the cluster. Importing your
-modules (e.g. for `chopf crd` or `chopf rbac`) requires no kubeconfig
+modules (e.g. for `chopf manifests`) requires no kubeconfig
 and starts nothing.
 
 Everything runtime — the API client, the cache, informers,

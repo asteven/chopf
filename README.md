@@ -32,11 +32,11 @@ Everything a user needs is exported from the top-level `chopf` package.
 The codebase includes an [example controller](./examples/chaospod/) which is modeled after the
 [ChaosPod example in the golang controller-runtime](https://github.com/kubernetes-sigs/controller-runtime/tree/main/examples/crd).
 
-Generate the ChaosPod custom resource definition and add it to kubernetes:
+Generate the manifests (CRD, RBAC, service account, deployment) and add them to kubernetes:
 
 ```
-uv run chopf crd --modules examples.chaospod > chaospod-crd.yaml
-kubectl apply -f chaospod-crd.yaml
+uv run chopf manifests --modules examples.chaospod --output-dir config
+kubectl apply -k config
 ```
 
 Run the controller:

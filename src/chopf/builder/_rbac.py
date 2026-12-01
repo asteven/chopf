@@ -1,3 +1,15 @@
+"""RBAC declarations, collected at import time.
+
+Operators declare permissions with rbac()/resource_rbac() next to their
+controllers — the import-time side effects land in the default
+registry. The CLI generation commands set the registry's operator name
+*before* loading the operator's modules (roles are created lazily at
+import time), then serialize the collected roles.
+
+The declaration style mirrors kubebuilder's +kubebuilder:rbac markers:
+https://book.kubebuilder.io/reference/markers/rbac.html
+"""
+
 import re
 
 from lightkube.models.meta_v1 import ObjectMeta
@@ -6,119 +18,137 @@ from lightkube.resources.rbac_authorization_v1 import ClusterRole, Role
 
 from ..resources import identity, resources_to_yaml
 
-_rbac_registry = {}
+
+def manager_role_name(operator_name, namespace=None):
+    """The name of the operator's role — one ClusterRole, plus one Role
+    per namespace for rules declared with an explicit namespace."""
+    if namespace is None:
+        return f'{operator_name}-manager-role'
+    return f'{operator_name}-manager-role-{namespace}'
 
 
-# // +kubebuilder:rbac:
-# groups=infrastructure.cluster.x-k8s.io,
-# resources=mailgunclusters,
-# verbs=get;list;watch;create;update;patch;delete
-#
-# // +kubebuilder:rbac:groups=infrastructure.cluster.x-k8s.io,resources=mailgunclusters/status,verbs=get;update;patch
+def _split(value):
+    """Accept comma/semicolon separated strings as well as lists."""
+    if isinstance(value, str):
+        return re.split('[,;]', value)
+    return value
 
 
-_roles = {}
-
-
-def resource_rbac(
-    resource,
-    subresources=None,
-    verbs=None,
-    resource_names=None,
-    namespace=None,
-    urls=None,
-):
-    info = identity.api_info(resource)
-    groups = [info.resource.group]
-    resources = []
-    if subresources:
-        if isinstance(subresources, str):
-            subresources = re.split('[,;]', subresources)
-        for subresource in subresources:
-            resource = f'{info.plural}/{subresource}'
-            resources.append(resource)
-    else:
-        resources = [info.plural]
-    return rbac(
-        resources=resources,
-        groups=groups,
-        verbs=verbs,
-        resource_names=resource_names,
-        namespace=namespace,
-        urls=urls,
+def _rule_key(rule):
+    return (
+        rule.verbs,
+        rule.apiGroups,
+        rule.nonResourceURLs,
+        rule.resourceNames,
+        rule.resources,
     )
 
 
-# https://book.kubebuilder.io/reference/markers/rbac.html
-def rbac(
-    resources=None,
-    groups=None,
-    verbs=None,
-    resource_names=None,
-    namespace=None,
-    urls=None,
-    subresource=None,
-):
+class RbacRegistry:
+    """Collects rbac()/resource_rbac() declarations into one ClusterRole
+    plus one Role per namespace, all named after the operator."""
 
-    role = _roles.get(namespace, None)
-    if role is None:
-        if namespace is None:
-            role = ClusterRole(
-                metadata=ObjectMeta(
-                    name='chopf-manager-role',
-                ),
-                rules=[],
+    def __init__(self, operator_name='chopf'):
+        self.operator_name = operator_name
+        self._roles = {}
+
+    def roles(self):
+        """The roles collected so far: the ClusterRole first, then one
+        Role per namespace that has namespaced rules."""
+        return list(self._roles.values())
+
+    def roles_yaml(self):
+        # TODO: possible optimization: merge rules which grant the same
+        #       access, e.g all rules that have the same 'verbs'.
+        return resources_to_yaml(*self.roles())
+
+    def role(self, namespace=None):
+        role = self._roles.get(namespace)
+        if role is None:
+            metadata = ObjectMeta(
+                name=manager_role_name(self.operator_name, namespace),
+                namespace=namespace,
             )
-        else:
-            role = Role(
-                metadata=ObjectMeta(
-                    name=f'chopf-manager-role-{namespace}',
-                    namespace=namespace,
-                ),
-                rules=[],
-            )
-        _roles[namespace] = role
+            if namespace is None:
+                role = ClusterRole(metadata=metadata, rules=[])
+            else:
+                role = Role(metadata=metadata, rules=[])
+            self._roles[namespace] = role
+        return role
 
-    # print(f'{role} {id(role)}')
-    # print(f'{role.rules}')
-
-    # TODO: maybe better to just only accept lists
-    if isinstance(groups, str):
-        groups = re.split('[,;]', groups)
-    if isinstance(verbs, str):
-        verbs = re.split('[,;]', verbs)
-    if isinstance(resource_names, str):
-        resource_names = re.split('[,;]', resource_names)
-    if isinstance(urls, str):
-        urls = re.split('[,;]', urls)
-
-    rule = None
-    for existing_rule in role.rules:
-        if all(
-            (
-                (existing_rule.verbs == verbs),
-                (existing_rule.apiGroups == groups),
-                (existing_rule.nonResourceURLs == urls),
-                (existing_rule.resourceNames == resource_names),
-                (existing_rule.resources == resources),
-            )
-        ):
-            rule = existing_rule
-            break
-    if rule is None:
-        # create new rule
+    def rbac(
+        self,
+        resources=None,
+        groups=None,
+        verbs=None,
+        resource_names=None,
+        namespace=None,
+        urls=None,
+    ):
+        role = self.role(namespace)
         rule = PolicyRule(
-            verbs=verbs,
-            apiGroups=groups,
-            nonResourceURLs=urls,
-            resourceNames=resource_names,
-            resources=resources,
+            verbs=_split(verbs),
+            apiGroups=_split(groups),
+            nonResourceURLs=_split(urls),
+            resourceNames=_split(resource_names),
+            resources=_split(resources),
         )
-        role.rules.append(rule)
+        # Declarations are import-time side effects and may repeat the
+        # same rule; only collect it once.
+        if not any(_rule_key(existing) == _rule_key(rule) for existing in role.rules):
+            role.rules.append(rule)
+
+    def resource_rbac(
+        self,
+        resource,
+        subresources=None,
+        verbs=None,
+        resource_names=None,
+        namespace=None,
+        urls=None,
+    ):
+        """Declare rules for a resource class, deriving group and plural
+        from the class instead of spelling them out."""
+        info = identity.api_info(resource)
+        if subresources:
+            resources = [f'{info.plural}/{s}' for s in _split(subresources)]
+        else:
+            resources = [info.plural]
+        self.rbac(
+            resources=resources,
+            groups=[info.resource.group],
+            verbs=verbs,
+            resource_names=resource_names,
+            namespace=namespace,
+            urls=urls,
+        )
 
 
-def print_rbac():
-    # TODO: possible optimization: merge rules which grant then same access.
-    #       e.g all rules that have the same 'verbs'
-    resources_yaml = resources_to_yaml(*_roles.values())
-    print(resources_yaml)
+# The default registry collects declarations made through the public
+# module-level API (chopf.rbac / chopf.resource_rbac).
+_default_registry = RbacRegistry()
+
+
+def set_operator_name(name):
+    """Set the operator name anchoring the generated role names.
+
+    Must be called before any rbac()/resource_rbac() declarations run,
+    i.e. before the operator's modules are imported.
+    """
+    _default_registry.operator_name = name
+
+
+def rbac(*args, **kwargs):
+    return _default_registry.rbac(*args, **kwargs)
+
+
+def resource_rbac(*args, **kwargs):
+    return _default_registry.resource_rbac(*args, **kwargs)
+
+
+def roles():
+    return _default_registry.roles()
+
+
+def roles_yaml():
+    return _default_registry.roles_yaml()

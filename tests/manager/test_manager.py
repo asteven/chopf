@@ -34,7 +34,7 @@ def informer_set(manager):
 
 
 def test_runtime_components_are_not_created_at_instantiation(manager):
-    """Importing chopf (e.g. for `chopf crd`/`chopf rbac`) must not
+    """Importing chopf (e.g. for `chopf manifests`) must not
     require a kubeconfig: runtime components are created when the
     operator starts, never at import."""
     assert manager.async_api_client is None

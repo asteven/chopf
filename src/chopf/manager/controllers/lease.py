@@ -28,11 +28,15 @@ from lightkube.resources.coordination_v1 import Lease
 import chopf
 
 from ...builder import resource_rbac
+from ...config import load_config
 from ...controller import Controller, Request
 from ...exceptions import ObjectNotFound, Requeue
 
-# Registered at import time — see crd.py for why.
-resource_rbac(Lease, verbs='get;list;watch;create;update')
+# Registered at import time — see crd.py for why. Only operators using
+# leader election need the Lease rules; the generation-time switch is
+# `[tool.chopf] leader-election` in pyproject.toml (default: true).
+if load_config().leader_election:
+    resource_rbac(Lease, verbs='get;list;watch;create;update')
 
 log = logging.getLogger(__name__)
 

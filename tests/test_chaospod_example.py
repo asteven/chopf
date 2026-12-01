@@ -1,9 +1,9 @@
 """Smoke test for examples/chaospod, the reference implementation.
 
-Loads the example the same way the CLI does (chopf run/crd --modules
-examples.chaospod) and verifies that the user-facing flow works end to
-end: decorators register on the manager singleton and CRD generation
-produces valid, parseable YAML.
+Loads the example the same way the CLI does (chopf run/manifest
+--modules examples.chaospod) and verifies that the user-facing flow
+works end to end: decorators register on the manager singleton and CRD
+generation produces valid, parseable YAML.
 
 Note: loading the example registers into the process-wide chopf manager
 singleton and resource registry — that is exactly what the CLI relies

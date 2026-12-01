@@ -98,17 +98,52 @@ def _run(
         sys.exit(1)
 
 
-#    paths: Annotated[Optional[List[str]], typer.Argument(default_factory=list)],
-#    paths: Annotated[List[pathlib.Path], typer.Argument(default_factory=list)],
-#    paths: Annotated[List[pathlib.Path], typer.Argument()] = None,
-@app.command(
-    name='crd', short_help='Generate CRDs from the resources in the given modules'
+# The name anchors every generated resource name; resolution order:
+# this flag, [tool.chopf] name, [project] name (see chopf.config).
+_name_option = typer.Option(
+    '--name',
+    help='Operator name anchoring the generated resource names. '
+    'Defaults to `[tool.chopf] name`, then `[project] name` in '
+    'pyproject.toml (sanitized to a valid Kubernetes name).',
 )
-def _crd(
+
+
+@app.command(
+    name='manifests',
+    short_help='Generate the flat ./config manifest tree (CRDs, RBAC, service account, deployment)',
+)
+def _manifests(
     ctx: typer.Context,
+    name: Annotated[str | None, _name_option] = None,
+    image: Annotated[
+        str | None,
+        typer.Option(
+            '--image',
+            help='Container image for the deployment. Defaults to '
+            '`[tool.chopf] image`, then the repository URL in '
+            'pyproject.toml, then `<name>:latest`; override at deploy '
+            'time via kustomize.',
+        ),
+    ] = None,
+    output_dir: Annotated[
+        pathlib.Path,
+        typer.Option('--output-dir', help='Directory to write the manifest tree into.'),
+    ] = pathlib.Path('config'),
     modules: Annotated[list[str] | None, typer.Option()] = None,
     paths: Annotated[list[pathlib.Path] | None, typer.Argument()] = None,
 ) -> None:
+    from .. import config
+    from ..builder import _manifests
+    from ..builder import _rbac as rbac_builder
+
+    try:
+        operator_name = config.resolve_name(name)
+    except exceptions.FatalError as e:
+        print(e)
+        raise SystemExit(1)
+    cfg = config.load_config()
+    # Roles are created at import time — set the name before loading.
+    rbac_builder.set_operator_name(operator_name)
 
     sys.path.insert(0, os.getcwd())
     modules = modules or []
@@ -118,31 +153,16 @@ def _crd(
         modules=modules,
     )
 
-    from chopf import resources
-
-    crds = resources.custom_resource_registry.all_crds()
-    crds_yaml = resources.resources_to_yaml(*crds)
-    print(crds_yaml)
-
-
-@app.command(name='rbac', short_help='Generate RBAC definitions from the given modules')
-def _rbac(
-    ctx: typer.Context,
-    modules: Annotated[list[str] | None, typer.Option()] = None,
-    paths: Annotated[list[pathlib.Path] | None, typer.Argument()] = None,
-) -> None:
-
-    sys.path.insert(0, os.getcwd())
-    modules = modules or []
-    paths = paths or []
-    loaders.preload(
-        paths=paths,
+    written = _manifests.write_manifests(
+        output_dir,
+        name=operator_name,
+        image=config.resolve_image(image, name=operator_name),
         modules=modules,
+        paths=paths,
+        leader_election=cfg.leader_election,
     )
-
-    from chopf.builder._rbac import print_rbac
-
-    print_rbac()
+    for path in written:
+        print(path)
 
 
 if __name__ == '__main__':
