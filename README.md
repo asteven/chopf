@@ -35,14 +35,15 @@ The codebase includes an [example controller](./examples/chaospod/) which is mod
 Generate the manifests (CRD, RBAC, service account, deployment) and add them to kubernetes:
 
 ```
-uv run chopf manifests --modules examples.chaospod --output-dir ./config
-kubectl apply ./config/crd.yaml
+uv run chopf manifests --modules examples.chaospod --output-dir /tmp/chaospod-config
+# Only need the CRD when running locally.
+kubectl apply -f /tmp/chaospod-config/crd.yaml
 ```
 
 Run the controller:
 
 ```
-uv run chopf run --modules examples.chaospod
+uv run chopf -v run --modules examples.chaospod
 ```
 
 Create a ChaosPod resource:
