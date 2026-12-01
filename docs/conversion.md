@@ -95,13 +95,20 @@ Once any registered resource declares conversions:
   it is not leader-gated. Without TLS certificates at the mount path
   the operator fails to start with a clear error.
 
-`kustomization.yaml` is scaffolded once and then yours: when you add
-conversions to an existing operator, `chopf manifests` warns if the
-file doesn't reference `webhook.yaml`. Note the namespace must be
-consistent in three places: the kustomization `namespace:`, the CRD's
-`clientConfig.service.namespace` and the `inject-ca-from` annotation
-(the latter two are generated as `<name>-system`; regenerate and keep
-them in sync if you deploy elsewhere).
+`kustomization.yaml` is scaffolded once and then yours. When
+conversions are registered it carries a kustomize `replacements:`
+block (the kubebuilder pattern): the CRD's clientConfig, the
+cainjector annotation and the certificate's dnsNames all source their
+namespace from the webhook Service — so **the `namespace:` setting in
+the kustomization is the single source of truth** and everything
+adapts to it automatically. When you add conversions to an existing
+operator, `chopf manifests` prints the block to add.
+
+Note the replacements read the Service's namespace *after* the
+`namespace:` transformer ran — this only holds in the kustomization
+that sets `namespace:` itself. If you set the namespace in an overlay
+referencing `config/` as a base, the values are already frozen to the
+base's namespace.
 
 ## Current limitations
 

@@ -36,6 +36,7 @@ from lightkube.resources.rbac_authorization_v1 import ClusterRoleBinding
 
 from .. import conversion
 from ..resources import resources_to_yaml
+from ..resources.registry import _crd_name
 from ..webhook import DEFAULT_CERT_DIR, DEFAULT_PORT
 from ._rbac import manager_role_name, roles
 
@@ -193,6 +194,58 @@ def configure_conversion(crd, name, namespace):
     )
 
 
+def webhook_replacements_block(name, crd_names):
+    """kustomize replacements keeping the webhook wiring in sync with
+    the kustomization's `namespace:` setting (the kubebuilder pattern):
+    the CRD clientConfig, the cainjector annotation and the certificate
+    dnsNames all source the namespace from the webhook Service."""
+    source = f"""\
+  - source:
+      kind: Service
+      name: {webhook_service_name(name)}
+      fieldPath: metadata.namespace
+    targets:\n"""
+    lines = [
+        'replacements:',
+        '  # Conversion webhook: adapt the CRD clientConfig, the cainjector',
+        '  # annotation and the certificate dnsNames to the namespace above.',
+    ]
+    for crd_name in crd_names:
+        lines.append(
+            source
+            + f"""\
+      - select:
+          kind: CustomResourceDefinition
+          name: {crd_name}
+        fieldPaths:
+          - spec.conversion.webhook.clientConfig.service.namespace"""
+        )
+        lines.append(
+            source
+            + f"""\
+      - select:
+          kind: CustomResourceDefinition
+          name: {crd_name}
+        fieldPaths:
+          - metadata.annotations.[cert-manager.io/inject-ca-from]
+        options: {{delimiter: '/', index: 0}}"""
+        )
+    lines.append(
+        source
+        + f"""\
+      - select:
+          kind: Certificate
+          group: cert-manager.io
+          version: v1
+          name: {webhook_cert_name(name)}
+        fieldPaths:
+          - spec.dnsNames.0
+          - spec.dnsNames.1
+        options: {{delimiter: '.', index: 1}}"""
+    )
+    return '\n'.join(lines) + '\n'
+
+
 def run_args(name, modules=None, paths=None, leader_election=True):
     """The container args matching how this invocation loaded the
     operator code."""
@@ -227,13 +280,18 @@ def write_manifests(
     # the webhook manifests (Service + cert-manager resources).
     registry = resources.custom_resource_registry
     crds = resources.all_crds()
-    webhook = any(conversion.crd_has_conversions(registry, crd) for crd in crds)
+    webhook_crds = [
+        crd for crd in crds if conversion.crd_has_conversions(registry, crd)
+    ]
+    webhook = bool(webhook_crds)
     if webhook:
-        # Must match the namespace the kustomization deploys into.
+        # The literal namespace written into the CRD clientConfig,
+        # cainjector annotation and certificate dnsNames; the kustomize
+        # replacements in the scaffolded kustomization.yaml rewrite it
+        # to whatever namespace the user actually deploys into.
         namespace = f'{name}-system'
-        for crd in crds:
-            if conversion.crd_has_conversions(registry, crd):
-                configure_conversion(crd, name, namespace)
+        for crd in webhook_crds:
+            configure_conversion(crd, name, namespace)
 
     generated = {
         'crd.yaml': resources.resources_to_yaml(*crds),
@@ -267,14 +325,22 @@ def write_manifests(
 
     kustomization = output_dir / 'kustomization.yaml'
     if not kustomization.exists():
-        kustomization.write_text(KUSTOMIZATION_TEMPLATE.format(image=image, name=name))
+        content = KUSTOMIZATION_TEMPLATE.format(image=image, name=name)
+        if webhook:
+            content += webhook_replacements_block(
+                name, [_crd_name(crd) for crd in webhook_crds]
+            )
+        kustomization.write_text(content)
         written.append(kustomization)
-    elif webhook and 'webhook.yaml' not in kustomization.read_text():
+    elif webhook and (
+        'webhook.yaml' not in kustomization.read_text()
+        or 'replacements:' not in kustomization.read_text()
+    ):
         print(
             'warning: conversions are registered but kustomization.yaml '
-            'does not reference webhook.yaml — add it, and make sure '
-            'the resources deploy into the namespace the CRD webhook '
-            f'clientConfig points at ({namespace}).'
+            'is not wired for the conversion webhook. Add webhook.yaml '
+            'to its resources and append the following block:\n\n'
+            + webhook_replacements_block(name, [_crd_name(crd) for crd in webhook_crds])
         )
 
     return written

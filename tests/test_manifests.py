@@ -268,6 +268,35 @@ def test_write_manifests_with_conversions(tmp_path):
     (volume,) = deployment['spec']['template']['spec']['volumes']
     assert volume['secret']['secretName'] == 'my-operator-webhook-cert'
 
+    # The scaffolded kustomization carries the replacements keeping the
+    # webhook wiring in sync with the user's namespace setting.
+    kustomization = yaml.safe_load((tmp_path / 'kustomization.yaml').read_text())
+    assert kustomization['namespace'] == 'my-operator-system'
+    replacements = kustomization['replacements']
+    targets = [t for r in replacements for t in r['targets']]
+    crd_paths = [
+        path
+        for t in targets
+        if t['select']['kind'] == 'CustomResourceDefinition'
+        and t['select'].get('name') == 'hookys.manifests.test.chopf'
+        for path in t['fieldPaths']
+    ]
+    assert crd_paths == [
+        'spec.conversion.webhook.clientConfig.service.namespace',
+        'metadata.annotations.[cert-manager.io/inject-ca-from]',
+    ]
+    cert_paths = [
+        path
+        for t in targets
+        if t['select']['kind'] == 'Certificate'
+        for path in t['fieldPaths']
+    ]
+    assert cert_paths == ['spec.dnsNames.0', 'spec.dnsNames.1']
+    for replacement in replacements:
+        assert replacement['source']['kind'] == 'Service'
+        assert replacement['source']['name'] == 'my-operator-webhook-service'
+        assert replacement['source']['fieldPath'] == 'metadata.namespace'
+
 
 def test_write_manifests_warns_on_stale_kustomization(tmp_path, capsys):
     _manifests.write_manifests(tmp_path, name='my-operator')
@@ -276,4 +305,8 @@ def test_write_manifests_warns_on_stale_kustomization(tmp_path, capsys):
 
     _manifests.write_manifests(tmp_path, name='my-operator')
 
-    assert 'webhook.yaml' in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert 'webhook.yaml' in out
+    # The warning includes the replacements block to add.
+    assert 'replacements:' in out
+    assert 'hookys.manifests.test.chopf' in out
