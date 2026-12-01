@@ -142,7 +142,8 @@ def _manifests(
         print(e)
         raise SystemExit(1)
     cfg = config.load_config()
-    # Roles are created at import time — set the name before loading.
+    # Roles are named at serialization time — chopf's own controllers
+    # already declared their rules when this CLI was imported.
     rbac_builder.set_operator_name(operator_name)
 
     sys.path.insert(0, os.getcwd())

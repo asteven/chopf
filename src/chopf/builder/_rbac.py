@@ -1,10 +1,12 @@
 """RBAC declarations, collected at import time.
 
-Operators declare permissions with rbac()/resource_rbac() next to their
-controllers — the import-time side effects land in the default
-registry. The CLI generation commands set the registry's operator name
-*before* loading the operator's modules (roles are created lazily at
-import time), then serialize the collected roles.
+Operators declare permissions with rbac()/resource_rbac() next to
+their controllers — the import-time side effects land in the default
+registry as frozen rules. The CLI generation commands set the
+registry's operator name, then serialize: roles are materialized and
+named only at output time, so declarations that already ran (chopf's
+own controllers are imported when the CLI starts) are named correctly
+too.
 
 The declaration style mirrors kubebuilder's +kubebuilder:rbac markers:
 https://book.kubebuilder.io/reference/markers/rbac.html
@@ -45,36 +47,34 @@ def _rule_key(rule):
 
 
 class RbacRegistry:
-    """Collects rbac()/resource_rbac() declarations into one ClusterRole
-    plus one Role per namespace, all named after the operator."""
+    """Collects rbac()/resource_rbac() declarations as rules per
+    namespace. Roles are materialized — and named after the operator —
+    only when serialized, so the operator name can be set any time
+    before output, regardless of when the declarations ran."""
 
     def __init__(self, operator_name='chopf'):
         self.operator_name = operator_name
-        self._roles = {}
+        self._rules = {}
+
+    def role(self, namespace=None):
+        metadata = ObjectMeta(
+            name=manager_role_name(self.operator_name, namespace),
+            namespace=namespace,
+        )
+        rules = self._rules.get(namespace, [])
+        if namespace is None:
+            return ClusterRole(metadata=metadata, rules=rules)
+        return Role(metadata=metadata, rules=rules)
 
     def roles(self):
         """The roles collected so far: the ClusterRole first, then one
         Role per namespace that has namespaced rules."""
-        return list(self._roles.values())
+        return [self.role(namespace) for namespace in self._rules]
 
     def roles_yaml(self):
         # TODO: possible optimization: merge rules which grant the same
         #       access, e.g all rules that have the same 'verbs'.
         return resources_to_yaml(*self.roles())
-
-    def role(self, namespace=None):
-        role = self._roles.get(namespace)
-        if role is None:
-            metadata = ObjectMeta(
-                name=manager_role_name(self.operator_name, namespace),
-                namespace=namespace,
-            )
-            if namespace is None:
-                role = ClusterRole(metadata=metadata, rules=[])
-            else:
-                role = Role(metadata=metadata, rules=[])
-            self._roles[namespace] = role
-        return role
 
     def rbac(
         self,
@@ -85,7 +85,7 @@ class RbacRegistry:
         namespace=None,
         urls=None,
     ):
-        role = self.role(namespace)
+        rules = self._rules.setdefault(namespace, [])
         rule = PolicyRule(
             verbs=_split(verbs),
             apiGroups=_split(groups),
@@ -95,8 +95,8 @@ class RbacRegistry:
         )
         # Declarations are import-time side effects and may repeat the
         # same rule; only collect it once.
-        if not any(_rule_key(existing) == _rule_key(rule) for existing in role.rules):
-            role.rules.append(rule)
+        if not any(_rule_key(existing) == _rule_key(rule) for existing in rules):
+            rules.append(rule)
 
     def resource_rbac(
         self,
@@ -132,8 +132,9 @@ _default_registry = RbacRegistry()
 def set_operator_name(name):
     """Set the operator name anchoring the generated role names.
 
-    Must be called before any rbac()/resource_rbac() declarations run,
-    i.e. before the operator's modules are imported.
+    Roles are named at serialization time, so this may be called at any
+    point before output — declarations that already ran (e.g. chopf's
+    own controllers, imported when the CLI starts) are covered too.
     """
     _default_registry.operator_name = name
 

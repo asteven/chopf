@@ -60,6 +60,17 @@ def test_identical_rules_are_collected_only_once():
     assert len(registry.role().rules) == 1
 
 
+def test_operator_name_can_be_set_after_declarations():
+    # chopf's own controllers declare their rules when the CLI package
+    # is imported — before the CLI can resolve the operator name.
+    registry = RbacRegistry()
+    registry.rbac(groups=[''], resources=['configmaps'], verbs=['get'])
+
+    registry.operator_name = 'my-operator'
+
+    assert registry.role().metadata.name == 'my-operator-manager-role'
+
+
 def test_roles_yaml_is_parseable():
     registry = RbacRegistry('my-operator')
     registry.rbac(groups=[''], resources=['configmaps'], verbs=['get'])
