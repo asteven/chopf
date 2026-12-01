@@ -20,6 +20,7 @@ manager_mod = importlib.import_module('chopf.manager.manager')
 system_mod = importlib.import_module('chopf.manager.system')
 
 from chopf.controller import Controller, Request
+from chopf.resources.registry import CustomResourceRegistry
 
 
 class DummyCache:
@@ -51,7 +52,12 @@ def patch_manager_dependencies(monkeypatch):
 
 @pytest.fixture
 def manager():
-    return manager_mod.Manager()
+    manager = manager_mod.Manager()
+    # Isolate from the process-wide registry: resources registered by
+    # other test modules (e.g. convertible ones) must not change what
+    # this manager starts.
+    manager.custom_resources = CustomResourceRegistry()
+    return manager
 
 
 @pytest.mark.anyio

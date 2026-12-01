@@ -232,8 +232,9 @@ def resource(
             )
             custom_resource_registry.add(crd)
 
-        # Get and configure the version.
-        crd_version = custom_resource_registry.get_crd_version(_Resource)
+        # Get and configure the version. Decorators below @resource ran
+        # on the plain model class, so adopt any pending entry from it.
+        crd_version = custom_resource_registry.adopt_crd_version(model, _Resource)
         crd_version.name = version
         crd_version.served = served
         crd_version.storage = storage

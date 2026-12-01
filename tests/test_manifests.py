@@ -7,12 +7,58 @@ user.
 """
 
 import yaml
+from lightkube.models.meta_v1 import ObjectMeta
 from typer.testing import CliRunner
 
+from chopf import crd
 from chopf.builder import _manifests, _rbac
 from chopf.cli import app
 
 runner = CliRunner()
+
+# A kind with two versions and declared conversions: makes
+# write_manifests generate the conversion webhook wiring.
+
+
+@crd.model
+class HookySpec:
+    color: str = 'red'
+
+
+@crd.model
+class HookySpecV1:
+    colour: str = 'red'
+
+
+@crd.resource(
+    group='manifests.test.chopf',
+    version='v1',
+    kind='Hooky',
+    scope='Namespaced',
+    storage=True,
+)
+class HookyV1:
+    metadata: ObjectMeta
+    spec: HookySpecV1
+
+
+@crd.resource(
+    group='manifests.test.chopf',
+    version='v1alpha1',
+    kind='Hooky',
+    scope='Namespaced',
+    storage=False,
+)
+class HookyV1alpha1:
+    metadata: ObjectMeta
+    spec: HookySpec
+
+    def convert_to(self):
+        return HookyV1(metadata=self.metadata, spec=HookySpecV1(colour=self.spec.color))
+
+    @classmethod
+    def convert_from(cls, hub):
+        return cls(metadata=hub.metadata, spec=HookySpec(color=hub.spec.colour))
 
 
 def test_build_cluster_role_binding():
@@ -78,6 +124,7 @@ def test_write_manifests_creates_the_full_tree(tmp_path):
         'rbac/role.yaml',
         'rbac/role_binding.yaml',
         'rbac/service_account.yaml',
+        'webhook.yaml',
     }
     assert {p.relative_to(tmp_path).as_posix() for p in written} == expected
     for path in written:
@@ -94,6 +141,7 @@ def test_write_manifests_creates_the_full_tree(tmp_path):
             'rbac/role.yaml',
             'rbac/role_binding.yaml',
             'rbac/service_account.yaml',
+            'webhook.yaml',
         ]
     )
 
@@ -176,3 +224,56 @@ def test_cli_manifests_names_roles_after_the_operator(tmp_path, monkeypatch):
     role = (output_dir / 'rbac/role.yaml').read_text()
     assert 'my-operator-manager-role' in role
     assert 'chopf-manager-role' not in role
+
+
+def _load_all(path):
+    return [doc for doc in yaml.safe_load_all(path.read_text()) if doc is not None]
+
+
+def test_write_manifests_with_conversions(tmp_path):
+    _manifests.write_manifests(tmp_path, name='my-operator')
+
+    # The CRD points at the webhook; cainjector fills the caBundle.
+    crds = _load_all(tmp_path / 'crd.yaml')
+    hooky = next(c for c in crds if c['spec']['names']['kind'] == 'Hooky')
+    assert (
+        hooky['metadata']['annotations']['cert-manager.io/inject-ca-from']
+        == 'my-operator-system/my-operator-serving-cert'
+    )
+    conversion = hooky['spec']['conversion']
+    assert conversion['strategy'] == 'Webhook'
+    service = conversion['webhook']['clientConfig']['service']
+    assert service['name'] == 'my-operator-webhook-service'
+    assert service['namespace'] == 'my-operator-system'
+    assert service['path'] == '/convert'
+    assert conversion['webhook']['conversionReviewVersions'] == ['v1']
+
+    # The webhook manifests: Service + cert-manager Issuer/Certificate.
+    docs = _load_all(tmp_path / 'webhook.yaml')
+    by_kind = {doc['kind']: doc for doc in docs}
+    assert set(by_kind) == {'Service', 'Issuer', 'Certificate'}
+    assert by_kind['Service']['metadata']['name'] == 'my-operator-webhook-service'
+    assert by_kind['Certificate']['spec']['secretName'] == 'my-operator-webhook-cert'
+    assert (
+        'my-operator-webhook-service.my-operator-system.svc'
+        in (by_kind['Certificate']['spec']['dnsNames'])
+    )
+
+    # The deployment serves the webhook port and mounts the certs.
+    (deployment,) = _load_all(tmp_path / 'deployment.yaml')
+    (container,) = deployment['spec']['template']['spec']['containers']
+    assert container['ports'] == [{'name': 'webhook-server', 'containerPort': 9443}]
+    (mount,) = container['volumeMounts']
+    assert mount['name'] == 'webhook-certs'
+    (volume,) = deployment['spec']['template']['spec']['volumes']
+    assert volume['secret']['secretName'] == 'my-operator-webhook-cert'
+
+
+def test_write_manifests_warns_on_stale_kustomization(tmp_path, capsys):
+    _manifests.write_manifests(tmp_path, name='my-operator')
+    kustomization = tmp_path / 'kustomization.yaml'
+    kustomization.write_text('# user edited\nresources: [crd.yaml]\n')
+
+    _manifests.write_manifests(tmp_path, name='my-operator')
+
+    assert 'webhook.yaml' in capsys.readouterr().out

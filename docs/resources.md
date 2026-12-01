@@ -78,6 +78,10 @@ A resource with a `status` class attribute declared via
 `crd.subresource` gets the status subresource enabled, and the client's
 `create()`/`update()` sync the status automatically when it changed.
 
+A kind can be served in multiple versions (e.g. `v1alpha1` and `v1`),
+with chopf's conversion webhook converting between them — see
+[Multiple resource versions and conversion](./conversion.md).
+
 ## Dynamic CRD discovery
 
 You don't have to tell the manager which custom resources exist in the

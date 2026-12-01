@@ -11,13 +11,15 @@ from anyio.abc import TaskStatus
 from lightkube import AsyncClient as LightkubeAsyncClient
 from lightkube.core.resource_registry import LoadResourceError, resource_registry
 
-from .. import exceptions
+from .. import conversion, exceptions
+from .. import webhook as webhook_module
 from ..builder import resource_rbac
 from ..cache import Cache, Indexer
 from ..client import AsyncClient, SyncClient
 from ..observer import Observer
 from ..resources import custom_resource_registry, identity
 from ..source import StreamReceiver
+from ..webhook import WebhookServer
 from .builders import ControllerBuilder, InformerBuilder
 from .system import InternalRuntime
 
@@ -79,6 +81,11 @@ class Manager:
         }
         # The namespace this manager runs in (set in _setup_runtime).
         self.manager_namespace = None
+        # Conversion webhook (started only when any registered resource
+        # declares conversions). Defaults match the generated manifests.
+        self.webhook_port = webhook_module.DEFAULT_PORT
+        self.webhook_cert_dir = webhook_module.DEFAULT_CERT_DIR
+        self.webhook_server = None
         self._active_namespaces = set()
         self._active_resources = set()
         self._controllers = {}
@@ -399,6 +406,18 @@ class Manager:
                 # user controllers.
                 await self.internal_runtime.start(tg)
 
+                # The conversion webhook is stateless, so every replica
+                # serves it — not just the leader: the Service spreads
+                # API server calls across all pods. Only started when
+                # some registered resource declares conversions.
+                if conversion.registered(self.custom_resources):
+                    self.webhook_server = WebhookServer(
+                        conversion.conversion_asgi(self.custom_resources),
+                        port=self.webhook_port,
+                        cert_dir=self.webhook_cert_dir,
+                    )
+                    tg.start_soon(self.webhook_server.serve)
+
                 # With leader election the LeaseController (internal
                 # runtime) starts and stops the payload as leadership is
                 # acquired and lost; without it the payload runs
@@ -408,6 +427,11 @@ class Manager:
 
                 # Wait until told otherwise.
                 await self._exit.wait()
+
+                # Let in-flight conversions finish before the task
+                # group cancels everything else.
+                if self.webhook_server is not None:
+                    self.webhook_server.stop()
         except* exceptions.Error as eg:
             if self.debug:
                 raise

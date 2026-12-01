@@ -135,6 +135,7 @@ def _manifests(
     from .. import config
     from ..builder import _manifests
     from ..builder import _rbac as rbac_builder
+    from ..resources import custom_resource_registry
 
     try:
         operator_name = config.resolve_name(name)
@@ -154,14 +155,18 @@ def _manifests(
         modules=modules,
     )
 
-    written = _manifests.write_manifests(
-        output_dir,
-        name=operator_name,
-        image=config.resolve_image(image, name=operator_name),
-        modules=modules,
-        paths=paths,
-        leader_election=cfg.leader_election,
-    )
+    try:
+        written = _manifests.write_manifests(
+            output_dir,
+            name=operator_name,
+            image=config.resolve_image(image, name=operator_name),
+            modules=modules,
+            paths=paths,
+            leader_election=cfg.leader_election,
+        )
+    except custom_resource_registry.InvalidCrdError as e:
+        print(e)
+        raise SystemExit(1)
     for path in written:
         print(path)
 
