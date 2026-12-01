@@ -18,7 +18,7 @@ chaos_ctl.watch_owner(Pod)
 @chaos_ctl.predicate()
 async def ignore_updates(event):
     match type(event):
-        case event.UpdateEvent:
+        case chopf.UpdateEvent:
             # We don't care about update events.
             return False
     return True
