@@ -105,6 +105,24 @@ status automatically when it changed.
 `client.get()` raises `chopf.ObjectNotFound` when the object does not
 exist.
 
+`client.event()` posts an [Event](https://kubernetes.io/docs/reference/kubernetes-api/cluster-resources/event-v1/)
+about an object, so users can follow what the operator does with
+`kubectl describe` (Events section) and `kubectl get events`:
+
+```python
+await client.event(pod, type='Warning', reason='BackOff',
+                   message=f'restart failed: {error}')
+```
+
+`type` is `'Normal'` or `'Warning'`, `reason` a short CamelCase token
+(default `'Updated'`), `message` the human-readable text. The event's
+source is reported as the client identity — `reporting_component`
+(default `'chopf'`) and `reporting_instance` (defaults to the
+hostname) on `AsyncClient`.
+
+The RBAC for posting events (`create` on `events.k8s.io` Events) is
+part of the generated manifests — no declaration needed.
+
 ## Watches
 
 A controller implicitly watches its own resource. Watch other resources

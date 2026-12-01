@@ -6,6 +6,7 @@ import anyio
 from lightkube.core import resource as lkr
 from lightkube.core.exceptions import ApiError
 
+from . import events
 from .controller import Request
 from .exceptions import ApiObjectNotFound
 from .observer import Observer
@@ -75,14 +76,30 @@ class Client:
         """Delete from API server."""
         raise NotImplementedError()
 
+    def event(self, obj, type='Normal', reason='Updated', message=None):
+        """Post an Event about an object (visible in kubectl describe)."""
+        raise NotImplementedError()
+
 
 class AsyncClient(Client):
     """Async end user interface to client and cache."""
 
-    def __init__(self, api_client, cache, observer=None):
+    def __init__(
+        self,
+        api_client,
+        cache,
+        observer=None,
+        reporting_component='chopf',
+        reporting_instance=None,
+    ):
         self.api_client = api_client
         self.cache = cache
         self.observer = observer or Observer()
+        # Identity used as the source of posted events: the component
+        # (the operator) and the instance (this pod/process, defaults
+        # to the hostname).
+        self.reporting_component = reporting_component
+        self.reporting_instance = reporting_instance
 
     async def _observed(self, verb, resource, call):
         """Run an API server call, reporting it to the observer."""
@@ -209,6 +226,26 @@ class AsyncClient(Client):
             lambda: self.api_client.delete(resource, name=name, namespace=namespace),
         )
 
+    async def event(self, obj, type='Normal', reason='Updated', message=None):
+        """Post an Event about an object.
+
+        The event shows up in the Events section of ``kubectl describe``
+        of the object and in ``kubectl get events``. The RBAC for
+        posting events is part of chopf's generated manifests.
+        """
+        event = events.build_event(
+            obj,
+            type=type,
+            reason=reason,
+            message=message,
+            reporting_component=self.reporting_component,
+            reporting_instance=self.reporting_instance,
+        )
+        result = await self._observed(
+            'create', event, lambda: self.api_client.create(event)
+        )
+        return normalize_metadata(result)
+
 
 def _sync_method(name):
     """Build a blocking wrapper around an AsyncClient method."""
@@ -238,5 +275,5 @@ class SyncClient:
         return f'<SyncClient wrapping {self._async_client!r}>'
 
 
-for _name in ('get', 'list', 'create', 'update', 'patch', 'delete'):
+for _name in ('get', 'list', 'create', 'update', 'patch', 'delete', 'event'):
     setattr(SyncClient, _name, _sync_method(_name))

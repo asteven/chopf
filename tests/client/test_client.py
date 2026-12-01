@@ -4,6 +4,7 @@ import anyio
 import pytest
 from lightkube.models.meta_v1 import ObjectMeta
 from lightkube.resources.core_v1 import Pod
+from lightkube.resources.events_v1 import Event
 
 from chopf.client import AsyncClient, SyncClient
 from chopf.controller import Request
@@ -173,3 +174,74 @@ async def test_async_client_normalizes_api_results():
 
 async def _ret(value):
     return value
+
+
+@pytest.mark.anyio
+async def test_async_client_event(pod_resource):
+    pod_resource.metadata['resourceVersion'] = '123'
+    pod_resource.metadata['uid'] = 'some-uid'
+
+    cache = DummyCache()
+    api = DummyAsyncAPI()
+    client = AsyncClient(api, cache, reporting_component='my-operator')
+
+    result = await client.event(
+        pod_resource, type='Warning', reason='BackOff', message='it broke'
+    )
+
+    (event,) = api.create_calls
+    assert isinstance(event, Event)
+    assert result is event
+    assert event.type == 'Warning'
+    assert event.reason == 'BackOff'
+    assert event.action == 'BackOff'
+    assert event.note == 'it broke'
+    assert event.eventTime is not None
+    # Reporting identity: component from the client, instance defaults
+    # to the hostname.
+    assert event.reportingController == 'my-operator'
+    assert event.reportingInstance
+    # The involved object is fully referenced.
+    assert event.regarding.apiVersion == 'v1'
+    assert event.regarding.kind == 'Pod'
+    assert event.regarding.name == 'pod'
+    assert event.regarding.namespace == 'default'
+    assert event.regarding.resourceVersion == '123'
+    assert event.regarding.uid == 'some-uid'
+    # Names are generated off the involved object, in its namespace.
+    assert event.metadata.namespace == 'default'
+    assert event.metadata.generateName == 'pod.'
+    # core/v1 back-compat fields are filled for kubectl describe.
+    assert event.deprecatedSource.component == 'my-operator'
+    assert event.deprecatedFirstTimestamp == event.eventTime
+    assert event.deprecatedLastTimestamp == event.eventTime
+
+
+@pytest.mark.anyio
+async def test_async_client_event_defaults(pod_resource):
+    cache = DummyCache()
+    api = DummyAsyncAPI()
+    client = AsyncClient(api, cache)
+
+    await client.event(pod_resource)
+
+    (event,) = api.create_calls
+    assert event.type == 'Normal'
+    assert event.reason == 'Updated'
+    assert event.note is None
+    assert event.reportingController == 'chopf'
+
+
+@pytest.mark.anyio
+async def test_sync_client_delegates_event(pod_resource):
+    cache = DummyCache()
+    api = DummyAsyncAPI()
+    sync_client = SyncClient(AsyncClient(api, cache))
+
+    result = await anyio.to_thread.run_sync(
+        sync_client.event, pod_resource, 'Normal', 'Updated', 'hello'
+    )
+
+    (event,) = api.create_calls
+    assert result is event
+    assert event.note == 'hello'
