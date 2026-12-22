@@ -209,12 +209,16 @@ async def test_async_client_event(pod_resource):
     assert event.regarding.resourceVersion == '123'
     assert event.regarding.uid == 'some-uid'
     # Names are generated off the involved object, in its namespace.
+    # NB: no trailing dot - generateName must be an RFC 1123 subdomain
+    # prefix or the API server rejects the event.
     assert event.metadata.namespace == 'default'
-    assert event.metadata.generateName == 'pod.'
-    # core/v1 back-compat fields are filled for kubectl describe.
-    assert event.deprecatedSource.component == 'my-operator'
-    assert event.deprecatedFirstTimestamp == event.eventTime
-    assert event.deprecatedLastTimestamp == event.eventTime
+    assert event.metadata.generateName == 'pod-'
+    # The deprecated core/v1 back-compat fields are NOT filled in: the
+    # API server rejects them on create since ~k8s 1.3x.
+    assert event.deprecatedSource is None
+    assert event.deprecatedFirstTimestamp is None
+    assert event.deprecatedLastTimestamp is None
+    assert event.deprecatedCount is None
 
 
 @pytest.mark.anyio

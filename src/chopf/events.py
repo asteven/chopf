@@ -3,10 +3,12 @@
 Operators report what they do to a resource as Events, so users can
 follow along with ``kubectl describe <resource>`` (the Events section)
 and ``kubectl get events``. This module builds ``events.k8s.io/v1``
-Event objects; the deprecated core/v1 compatibility fields
+Event objects. The deprecated core/v1 compatibility fields
 (``deprecatedSource``, ``deprecatedFirst/LastTimestamp``,
-``deprecatedCount``) are filled in so older consumers — notably the
-"From"/"Age" columns of kubectl — render them fully.
+``deprecatedCount``) are deliberately NOT filled in: the API server
+rejects them on create since ~k8s 1.3x ("firstTimestamp: needs to be
+unset" ...). Modern kubectl renders the "From"/"Age" columns from
+``reportingController``/``eventTime`` instead.
 
 The RBAC for posting events is declared here at import time (like the
 internal controllers do for their resources), so every generated
@@ -16,7 +18,7 @@ operator can post events without the user declaring anything.
 import datetime
 import socket
 
-from lightkube.models.core_v1 import EventSource, ObjectReference
+from lightkube.models.core_v1 import ObjectReference
 from lightkube.models.meta_v1 import ObjectMeta
 from lightkube.resources.events_v1 import Event
 
@@ -88,8 +90,10 @@ def build_event(
     return Event(
         metadata=ObjectMeta(
             namespace=ref.namespace,
-            # Kubelet convention: generate names like "<object>.16a3f…".
-            generateName=f'{name}.' if name else 'chopf-event-',
+            # Kubelet-style names "<object>-16a3f…"; NB: the trailing
+            # separator must not be a dot - the API server validates
+            # generateName as an RFC 1123 subdomain prefix.
+            generateName=f'{name}-' if name else 'chopf-event-',
         ),
         eventTime=now,
         regarding=ref,
@@ -102,10 +106,4 @@ def build_event(
         action=action or reason,
         reportingController=reporting_component,
         reportingInstance=reporting_instance,
-        # core/v1 back-compat: feeds the "From" column in kubectl
-        # describe and the timestamps in kubectl get events.
-        deprecatedSource=EventSource(component=reporting_component),
-        deprecatedFirstTimestamp=now,
-        deprecatedLastTimestamp=now,
-        deprecatedCount=1,
     )
