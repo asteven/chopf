@@ -6,15 +6,17 @@ These pin current behavior so CRD/schema work can be refactored safely.
 
 import datetime
 import enum
+import typing
 from dataclasses import dataclass, field
 from typing import Annotated, Literal
 
+import pytest
 from lightkube.models.meta_v1 import ObjectMeta
 from lightkube.models.util_intstr import IntOrString
 
 from chopf import crd
 from chopf.resources import GenericStruct
-from chopf.resources.schema import get_schema
+from chopf.resources.schema import InvalidCrdError, get_schema
 
 
 @dataclass
@@ -106,24 +108,36 @@ def test_field_types():
     assert props['i'] == {'type': 'integer', 'default': 0}
     assert props['f'] == {'type': 'number', 'default': 0.0}
     assert props['maybe'] == {'type': 'integer'}
-    assert props['lit'] == {'enum': ['a', 'b'], 'default': 'a'}
+    assert props['lit'] == {'type': 'string', 'enum': ['a', 'b'], 'default': 'a'}
     assert props['dt'] == {'type': 'string', 'format': 'date-time'}
     assert props['d'] == {'type': 'string', 'format': 'date'}
-    assert props['items'] == {'type': 'array', 'items': {'type': 'integer'}}
+    assert props['items'] == {
+        'type': 'array',
+        'items': {'type': 'integer'},
+        'default': [],
+    }
     assert props['mapping'] == {
         'type': 'object',
         'additionalProperties': {'type': 'integer'},
+        'default': {},
     }
     assert props['tags'] == {
         'type': 'array',
         'items': {'type': 'string'},
         'uniqueItems': True,
+        'default': [],
     }
     assert props['pair']['type'] == 'array'
     assert props['pair']['prefixItems'] == [{'type': 'integer'}, {'type': 'string'}]
+    assert props['pair']['default'] == [0, '']
     # msgspec.json.schema emits enum values sorted; order is irrelevant
-    # to kubernetes.
-    assert props['color']['enum'] == ['blue', 'red']
+    # to kubernetes. The type is inferred from the enum values.
+    assert props['color'] == {
+        'title': 'Color',
+        'type': 'string',
+        'enum': ['blue', 'red'],
+        'default': 'red',
+    }
     # IntOrString is always treated as int.
     assert props['quantity'] == {'type': 'integer', 'default': 0}
     # Everything has a default: nothing is required.
@@ -182,3 +196,54 @@ def test_resource_end_to_end():
     assert spec['type'] == 'object'
     assert spec['properties']['x'] == {'type': 'integer'}
     assert schema['required'] == ['metadata', 'spec']
+
+
+class Phase(str, enum.Enum):
+    PENDING = 'Pending'
+    BOUND = 'Bound'
+    LOST = 'Lost'
+
+
+def test_str_enum_gets_string_type_and_default():
+    """str-enums (the usual phase pattern) map to type: string; the
+    default survives $ref inlining."""
+
+    @dataclass
+    class WithPhase:
+        phase: Phase = Phase.PENDING
+
+    schema = get_schema(WithPhase)
+    assert prop(schema, 'phase') == {
+        'title': 'Phase',
+        'type': 'string',
+        'enum': ['Bound', 'Lost', 'Pending'],
+        'default': 'Pending',
+    }
+
+
+def test_mixed_type_enum_is_rejected():
+    """Mixed-type enum values have no single JSON type; kubernetes could
+    not validate them, so generation must fail loudly."""
+
+    class Mixed(enum.Enum):
+        A = 'a'
+        B = 1
+
+    @dataclass
+    class WithMixed:
+        m: Mixed = Mixed.A
+
+    with pytest.raises(InvalidCrdError, match='all str or all int'):
+        get_schema(WithMixed)
+
+
+def test_unschematizable_field_is_rejected():
+    """A field msgspec cannot map (Any -> typeless {}) must fail at
+    generation time, not when the API server rejects the CRD."""
+
+    @dataclass
+    class WithAny:
+        anything: typing.Any = None
+
+    with pytest.raises(InvalidCrdError, match='cannot derive a JSON schema type'):
+        get_schema(WithAny)

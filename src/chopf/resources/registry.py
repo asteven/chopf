@@ -6,14 +6,10 @@ from lightkube.resources.apiextensions_v1 import (
 )
 
 from . import identity
-from .schema import get_schema
+from .schema import InvalidCrdError, get_schema
 
 
 class ResourceNotFoundError(Exception):
-    pass
-
-
-class InvalidCrdError(Exception):
     pass
 
 

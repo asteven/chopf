@@ -8,6 +8,8 @@ post-processed into something kubernetes accepts as a CRD structural
 schema:
 
 - ``$defs``/``$ref`` are dereferenced and inlined (CRDs disallow them).
+- ``enum`` schemas get a ``type`` inferred from their values (msgspec
+  emits enums and Literals typeless; structural schemas require a type).
 - ``anyOf: [T, null]`` collapses to ``T`` (``type: null`` is not allowed
   in structural schemas) and ``default: null`` is dropped.
 - ``anyOf: [integer, string]`` collapses to ``integer`` — this preserves
@@ -46,6 +48,10 @@ import typing as t
 import msgspec
 
 
+class InvalidCrdError(Exception):
+    pass
+
+
 def _schema_hook(type_) -> dict:
     """msgspec schema hook for types it cannot map to JSON schema."""
     # GenericStruct and friends are free-form dicts.
@@ -55,7 +61,13 @@ def _schema_hook(type_) -> dict:
 
 
 def get_schema(dc):
-    raw = msgspec.json.schema(dc, schema_hook=_schema_hook)
+    try:
+        raw = msgspec.json.schema(dc, schema_hook=_schema_hook)
+    except (NotImplementedError, TypeError) as e:
+        # The schema hook could not map a type, or msgspec itself
+        # rejected the model (e.g. mixed-type enums). Surface both as
+        # a clean CRD error instead of a traceback.
+        raise InvalidCrdError(f'{dc.__name__}: {e}') from e
     definitions = raw.pop('$defs', {})
 
     # Do not use docstrings for lightkube provided models as they are too large.
@@ -79,6 +91,9 @@ def get_schema(dc):
 
     # We are not allowed to specify a detailed ObjectMeta in crd.
     schema.setdefault('properties', {})['metadata'] = {'type': 'object'}
+
+    # Fail loudly on anything the API server would reject on apply.
+    _validate_schema(schema)
 
     # Explicit per-model schema configuration wins over derived data.
     if hasattr(dc, 'SchemaConfig'):
@@ -110,10 +125,18 @@ def _dereference_schema(schema, definitions, parent=None, key=None):
                     # print(f'{type(parent)} {key}: {k} -> {v}')
                     definition = _resolve_definition(v, definitions)
                     if isinstance(parent, dict):
-                        parent[key] = definition
+                        # Merge instead of replacing: sibling keys of
+                        # $ref (default, description, ...) must be
+                        # preserved and win over the definition's.
+                        merged = dict(definition)
+                        merged.update(
+                            {sk: sv for sk, sv in schema.items() if sk != '$ref'}
+                        )
+                        parent[key] = merged
+                        v = merged
                     elif isinstance(parent, list):
                         parent[parent.index(key)] = definition
-                    v = definition
+                        v = definition
                 if isinstance(v, dict):
                     _dereference_schema(v, definitions, parent=schema, key=k)
                 elif isinstance(v, list):
@@ -215,8 +238,21 @@ def _fixup_schema(node):
                 if branch_types == {'integer', 'string'}:
                     del node['anyOf']
                     node.setdefault('type', 'integer')
+        # Enums and Literals: msgspec emits `enum` without `type`
+        # (enum values may be of any type). Structural schemas require a
+        # type, so infer it from the values. Mixed/unsupported value
+        # types are left typeless and caught by _validate_schema.
+        enum_values = node.get('enum')
+        if isinstance(enum_values, list) and 'type' not in node:
+            json_type = _json_type_of(enum_values)
+            if json_type is not None:
+                node['type'] = json_type
         if 'default' in node and node['default'] is None:
             del node['default']
+        elif isinstance(node.get('default'), tuple):
+            # Tuples are not valid JSON/YAML; msgspec serializes them
+            # as arrays, so normalize the default to match.
+            node['default'] = list(node['default'])
         if node.get('required') == []:
             del node['required']
         for v in node.values():
@@ -224,6 +260,57 @@ def _fixup_schema(node):
     elif isinstance(node, list):
         for item in node:
             _fixup_schema(item)
+
+
+def _json_type_of(values) -> str | None:
+    """The single JSON type shared by all values, or None if mixed/empty."""
+    types = set()
+    for v in values:
+        if isinstance(v, bool):
+            types.add('boolean')
+        elif isinstance(v, int):
+            types.add('integer')
+        elif isinstance(v, float):
+            types.add('number')
+        elif isinstance(v, str):
+            types.add('string')
+        else:
+            return None
+    if len(types) == 1:
+        return types.pop()
+    return None
+
+
+def _validate_schema(schema) -> None:
+    """Fail loudly on property schemas the API server would reject.
+
+    Every property in a structural schema needs a `type` (or a
+    composition/extension). Raise at generation time instead of letting
+    the API server reject the whole CRD on apply.
+    """
+
+    def visit(node, path):
+        if not isinstance(node, dict):
+            return
+        properties = node.get('properties')
+        if isinstance(properties, dict):
+            for name, prop in properties.items():
+                if not isinstance(prop, dict):
+                    continue
+                prop_path = f'{path}.{name}' if path else name
+                compositors = ('type', 'anyOf', 'allOf', 'oneOf', 'not')
+                if not any(k in prop for k in compositors) and not any(
+                    k.startswith('x-kubernetes-') for k in prop
+                ):
+                    raise InvalidCrdError(
+                        f'cannot derive a JSON schema type for field {prop_path!r}:'
+                        f' {prop!r} (enum fields need values of a single type;'
+                        ' use GenericStruct/dict for free-form data)'
+                    )
+                visit(prop, prop_path)
+        visit(node.get('items'), path)
+
+    visit(schema, '')
 
 
 def _unwrap(type_):
