@@ -2,6 +2,8 @@ from types import SimpleNamespace
 
 import anyio
 import pytest
+from lightkube.core.exceptions import ApiError
+from lightkube.core.internal_models import meta_v1
 from lightkube.models.meta_v1 import ObjectMeta
 from lightkube.resources.core_v1 import Pod
 from lightkube.resources.events_v1 import Event
@@ -249,3 +251,22 @@ async def test_sync_client_delegates_event(pod_resource):
     (event,) = api.create_calls
     assert result is event
     assert event.note == 'hello'
+
+
+@pytest.mark.anyio
+async def test_client_event_is_best_effort(pod_resource, caplog):
+    """A rejected event must not fail the caller: it logs a warning and
+    returns None."""
+
+    class RejectingAPI(DummyAsyncAPI):
+        async def create(self, resource):
+            raise ApiError(status=meta_v1.Status(code=422, message='invalid'))
+
+    cache = DummyCache()
+    client = AsyncClient(RejectingAPI(), cache)
+
+    with caplog.at_level('WARNING'):
+        result = await client.event(pod_resource, reason='Provisioning', message='x')
+
+    assert result is None
+    assert 'Provisioning' in caplog.text

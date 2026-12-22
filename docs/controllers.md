@@ -120,6 +120,10 @@ source is reported as the client identity — `reporting_component`
 (default `'chopf'`) and `reporting_instance` (defaults to the
 hostname) on `AsyncClient`.
 
+Posting is best effort: if the API server rejects the event a warning
+is logged and `None` is returned — a failed event never fails a
+reconcile.
+
 The RBAC for posting events (`create` on `events.k8s.io` Events) is
 part of the generated manifests — no declaration needed.
 

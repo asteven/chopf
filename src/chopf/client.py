@@ -232,6 +232,10 @@ class AsyncClient(Client):
         The event shows up in the Events section of ``kubectl describe``
         of the object and in ``kubectl get events``. The RBAC for
         posting events is part of chopf's generated manifests.
+
+        Posting is best effort: if the API server rejects the event a
+        warning is logged and None is returned - a failed event never
+        fails the caller.
         """
         event = events.build_event(
             obj,
@@ -241,9 +245,15 @@ class AsyncClient(Client):
             reporting_component=self.reporting_component,
             reporting_instance=self.reporting_instance,
         )
-        result = await self._observed(
-            'create', event, lambda: self.api_client.create(event)
-        )
+        try:
+            result = await self._observed(
+                'create', event, lambda: self.api_client.create(event)
+            )
+        except ApiError as e:
+            # Best effort: a rejected event (validation, RBAC, ...) must
+            # never fail the reconcile that produced it.
+            log.warning('failed to post %s event for %s: %s', reason, obj, e)
+            return None
         return normalize_metadata(result)
 
 
